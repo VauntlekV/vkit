@@ -11,7 +11,7 @@ if [[ -z ${TEST_TMP:-} || $LD_DIR != "$TEST_TMP"/* || $STATE_DIR != "$TEST_TMP"/
   printf 'FAIL\t测试路径没有改写到临时目录（LD_DIR=%s STATE_DIR=%s），已中止\t\n' "$LD_DIR" "$STATE_DIR"
   exit 1
 fi
-for path in "$BBR_FILE" "$CWND_SCRIPT" "$CWND_UNIT_FILE" "$CWND_LOCALD" "$CWND_NETWORKD_DIR"; do
+for path in "$BBR_FILE" "$BBR_CT_MOD" "$CWND_SCRIPT" "$CWND_UNIT_FILE" "$CWND_LOCALD" "$CWND_NETWORKD_DIR"; do
   if [[ $path != "$TEST_TMP"/* ]]; then
     printf 'FAIL\tBBR 测试路径没有改写到临时目录（%s），已中止\t\n' "$path"
     exit 1
@@ -454,23 +454,43 @@ EOF
   compgen -G "$BBR_FILE.*" >/dev/null && F "sysctl 落盘失败清理临时文件" "临时文件残留" || T "sysctl 落盘失败清理临时文件"
   rm -f "$BBR_FILE"
 )
-eq "bbr_buf_cap 小内存" $((16 << 20)) "$(bbr_buf_cap 256)"
-eq "bbr_buf_cap 512M 套餐（实测 464M）" $((32 << 20)) "$(bbr_buf_cap 464)"
-eq "bbr_buf_cap 2G 套餐（实测 1950M）" $((64 << 20)) "$(bbr_buf_cap 1950)"
-eq "bbr_buf_cap 4G" $((128 << 20)) "$(bbr_buf_cap 4096)"
+eq "bbr_buf_cap 小内存" $((8 << 20)) "$(bbr_buf_cap 256)"
+eq "bbr_buf_cap 512M 套餐（实测 464M）" $((8 << 20)) "$(bbr_buf_cap 464)"
+eq "bbr_buf_cap 1G 套餐（实测 967M）" $((16 << 20)) "$(bbr_buf_cap 967)"
+eq "bbr_buf_cap 2G 套餐（实测 1950M）" $((32 << 20)) "$(bbr_buf_cap 1950)"
+eq "bbr_buf_cap 4G" $((64 << 20)) "$(bbr_buf_cap 4096)"
+eq "bbr_tw_buckets 档位" "8192|16384|32768|65536" "$(bbr_tw_buckets 464)|$(bbr_tw_buckets 967)|$(bbr_tw_buckets 1950)|$(bbr_tw_buckets 967 65536)"
+eq "bbr_conntrack_max 档位与保底" "16384|32768|65536|131072|262144|262144" "$(bbr_conntrack_max 464)|$(bbr_conntrack_max 967)|$(bbr_conntrack_max 1950)|$(bbr_conntrack_max 4096)|$(bbr_conntrack_max 8192)|$(bbr_conntrack_max 6000 262144)"
 eq "bbr_tcp_mem 464M / 4KB 页" "14254 19005 23756" "$(bbr_tcp_mem 464 4096)"
 eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
 eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
 eq "bbr_bdp_buf 2MiB 余量跨过 8MiB 边界" $((16 << 20)) "$(bbr_bdp_buf 300 100 4096)"
-eq "bbr_bdp_buf 2G×150ms 在 4G 机上可到 128MiB" $((128 << 20)) "$(bbr_bdp_buf 2000 150 4096)"
-eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 256)"
+eq "bbr_bdp_buf 200M×165ms 在 1G 机上为 16MiB" $((16 << 20)) "$(bbr_bdp_buf 200 165 967)"
+eq "bbr_bdp_buf 受内存限制" $((8 << 20)) "$(bbr_bdp_buf 1000 180 464)"
+eq "bbr_parse_bw 合法输入" "|200|200|200|200|100000|100000" "$(bbr_parse_bw "")|$(bbr_parse_bw " 200 ")|$(bbr_parse_bw "200M")|$(bbr_parse_bw "200mbps")|$(bbr_parse_bw "0200")|$(bbr_parse_bw "999999")|$(bbr_parse_bw "18446744073709551617")"
+for bad_bw in 0 000 -10 abc "2 00" 200MMbps 200G 12.5; do
+  bbr_parse_bw "$bad_bw" >/dev/null && F "bbr_parse_bw 拒绝 $bad_bw" "应失败" || T "bbr_parse_bw 拒绝 $bad_bw"
+done
 eq "bbr_conf basic" $'# 由 vkit 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
 out=$(bbr_conf auto 2048 500 160)
-[[ $out == *"# profile: auto 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out != *tcp_notsent_lowat* ]] &&
-  T "bbr_conf auto 2G" || F "bbr_conf auto 2G" "$out"
+[[ $out == *"# profile: auto 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out == *"tcp_max_tw_buckets = 32768"* && $out != *nf_conntrack_* && $out != *tcp_notsent_lowat* && $out != *tcp_fin_timeout* ]] &&
+  T "bbr_conf auto 2G（无 conntrack）" || F "bbr_conf auto 2G（无 conntrack）" "$out"
+out=$(bbr_conf auto 967 200 165 1 4096 8192)
+[[ $out == *"tcp_rmem = 4096 131072 $((16 << 20))"* && $out == *"tcp_max_tw_buckets = 16384"* && $out == *"nf_conntrack_max = 32768"* && $out == *"nf_conntrack_tcp_timeout_established = 7200"* && $out == *"nf_conntrack_tcp_timeout_time_wait = 30"* ]] &&
+  T "bbr_conf auto 1G（含 conntrack）" || F "bbr_conf auto 1G（含 conntrack）" "$out"
+out=$(bbr_conf auto 6000 500 100 1 65536 262144)
+[[ $out == *"tcp_max_tw_buckets = 65536"* && $out == *"nf_conntrack_max = 262144"* ]] &&
+  T "bbr_conf 保留更高的系统原上限" || F "bbr_conf 保留更高的系统原上限" "$out"
+(
+  in_container() { return 1; }
+  bbr_conntrack_persist 1
+  eq "bbr_conntrack_persist 写入预加载配置" $'# 由 vkit 生成\nnf_conntrack' "$(<"$BBR_CT_MOD")"
+  bbr_conntrack_persist 0
+  [[ ! -e $BBR_CT_MOD ]] && T "bbr_conntrack_persist 清理预加载配置" || F "bbr_conntrack_persist 清理预加载配置" "文件仍在"
+)
 bbr_conf nope 1024 >/dev/null && F "bbr_conf 未知方案" "应失败" || T "bbr_conf 未知方案"
 for p in basic auto landing; do
-  keys=$(bbr_conf "$p" 1024 1 1 | sed -n 's/^\([a-z0-9._]*\) = .*/\1/p')
+  keys=$(bbr_conf "$p" 1024 1 1 1 | sed -n 's/^\([a-z0-9._]*\) = .*/\1/p')
   bad=$(for k in $keys; do [[ " ${BBR_KEYS//$'\n'/ } " == *" $k "* ]] || echo "$k"; done)
   [[ -z $bad ]] && T "bbr_conf $p 的参数都在 BBR_KEYS（可还原）" || F "bbr_conf $p 的参数都在 BBR_KEYS" "$bad"
 done
@@ -868,7 +888,7 @@ eq "被调用的 xx_yy 形式函数都有定义" "" "$undef"
 eq "bbr_rtt_summary 取最远点、算丢包" "109 11 9" "$(printf '%s\n' '北京 电信 94 1' '北京 联通 88 0' '北京 移动 61 1' '上海 电信 47 0' '上海 联通 63 1' '上海 移动 40 0' '广东 电信 100 0' '广东 联通 89 0' '广东 移动 109 0' | bbr_rtt_summary)"
 eq "bbr_rtt_summary 全不通" "0 100 0" "$(printf '%s\n' '北京 电信 - 3' '北京 联通 - 3' | bbr_rtt_summary)"
 out=$(bbr_conf auto 464 560 109)
-[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((32 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
+[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
 eq "bbr_profile_name auto" "自动 560Mbps/109ms" "$(bbr_profile_name "auto 560Mbps/109ms")"
 out=$(bbr_conf landing 1024 448 2)
 [[ $out == *"# profile: landing 448Mbps/2ms"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf landing 短延迟取 8MB 下限" || F "bbr_conf landing" "$out"

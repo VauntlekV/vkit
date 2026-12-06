@@ -74,6 +74,7 @@ echo "函数用例"
 sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$(printf %q "$TMP/state")#" \
     -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$(printf %q "$TMP/landing")#" \
     -e "s#^readonly BBR_FILE=.*#readonly BBR_FILE=$(printf %q "$TMP/bbr.conf")#" \
+    -e "s#^readonly BBR_CT_MOD=.*#readonly BBR_CT_MOD=$(printf %q "$TMP/modules-load.d/91-server-harden-conntrack.conf")#" \
     -e "s#^readonly CWND_SCRIPT=.*#readonly CWND_SCRIPT=$(printf %q "$TMP/initcwnd")#" \
     -e "s#^readonly CWND_UNIT_FILE=.*#readonly CWND_UNIT_FILE=$(printf %q "$TMP/initcwnd.service")#" \
     -e "s#^readonly CWND_LOCALD=.*#readonly CWND_LOCALD=$(printf %q "$TMP/local.d/initcwnd.start")#" \

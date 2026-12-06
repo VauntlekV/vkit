@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.4"
+readonly SCRIPT_VERSION="1.19.5"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -4070,14 +4070,17 @@ notify_menu() {
 # ---------- 16. BBR ----------
 # 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
 # 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
-# 缓冲区上限按内存定（留出内核保留内存余量：512M 机实测约 464M、2G 机约 1950M）：
-#   <400M 16MB，<1800M 32MB，<3800M 64MB，≥3800M 128MB
+# 缓冲区上限按内存定（偏向多并发稳健，留出内核保留内存余量：512M 机实测约 464M、1G 约 967M、2G 约 1950M）：
+#   <600M 8MB，<1800M 16MB，<3800M 32MB，≥3800M 64MB
 #   同时按总内存 12%/16%/20% 设置 tcp_mem，避免小内存机默认 tcp_mem 过小在多并发高 BDP 下压扁发送缓冲。
 # rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
 readonly BBR_ORIG=$STATE_DIR/bbr.orig
+readonly BBR_CT_MOD=/etc/modules-load.d/91-server-harden-conntrack.conf
 readonly BBR_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max
 net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.tcp_mem net.ipv4.tcp_notsent_lowat net.ipv4.tcp_slow_start_after_idle
-net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen net.core.netdev_max_backlog net.core.somaxconn net.ipv4.tcp_max_syn_backlog"
+net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen net.core.netdev_max_backlog net.core.somaxconn net.ipv4.tcp_max_syn_backlog
+net.ipv4.tcp_max_tw_buckets
+net.netfilter.nf_conntrack_max net.netfilter.nf_conntrack_tcp_timeout_established net.netfilter.nf_conntrack_tcp_timeout_time_wait"
 # BBRv3：装 XanMod LTS 内核（自带 BBRv3，名字仍是 bbr）。仓库按系统代号分 suite（旧的 releases suite 已停用）
 readonly XM_LIST=/etc/apt/sources.list.d/xanmod-server-harden.list
 readonly XM_KEY=/etc/apt/keyrings/xanmod-server-harden.asc
@@ -4193,8 +4196,28 @@ bbr_profile_name() {
 # 单连接缓冲区上限（字节）：bbr_buf_cap 内存MB
 bbr_buf_cap() {
   local mem=$1 mb
-  if ((mem < 400)); then mb=16; elif ((mem < 1800)); then mb=32; elif ((mem < 3800)); then mb=64; else mb=128; fi
+  if ((mem < 600)); then mb=8; elif ((mem < 1800)); then mb=16; elif ((mem < 3800)); then mb=32; else mb=64; fi
   echo $((mb << 20))
+}
+
+# TIME_WAIT 桶下限（不低于系统原值）：bbr_tw_buckets 内存MB [原值]
+bbr_tw_buckets() {
+  local v
+  if (($1 < 600)); then v=8192; elif (($1 < 1800)); then v=16384; else v=32768; fi
+  [[ ${2:-} =~ ^[0-9]+$ ]] && ((10#$2 > v)) && v=$((10#$2))
+  echo "$v"
+}
+
+# 连接跟踪表下限（约合 Debian 默认哈希桶 4 倍，不低于系统原值）：bbr_conntrack_max 内存MB [原值]
+bbr_conntrack_max() {
+  local v
+  if (($1 < 600)); then v=16384
+  elif (($1 < 1800)); then v=32768
+  elif (($1 < 3800)); then v=65536
+  elif (($1 < 7600)); then v=131072
+  else v=262144; fi
+  [[ ${2:-} =~ ^[0-9]+$ ]] && ((10#$2 > v)) && v=$((10#$2))
+  echo "$v"
 }
 
 # TCP 全局内存阈值（页数，总内存 12% / 16% / 20%）：bbr_tcp_mem 内存MB [页大小字节]
@@ -4213,9 +4236,9 @@ bbr_bdp_buf() {  # 带宽Mbps 延迟ms 内存MB
   echo "$buf"
 }
 
-# 生成配置：bbr_conf 方案 内存MB [带宽Mbps 延迟ms]
+# 生成配置：bbr_conf 方案 内存MB [带宽Mbps 延迟ms [conntrack=0|1 [orig_tw [orig_ct]]]]
 bbr_conf() {
-  local p=$1 mem=$2 buf tag=$1
+  local p=$1 mem=$2 buf tag=$1 ct=${5:-0} orig_tw=${6:-} orig_ct=${7:-}
   case $p in
     basic) ;;
     auto|landing) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
@@ -4236,7 +4259,28 @@ net.ipv4.tcp_fastopen = 3
 net.core.netdev_max_backlog = 16384
 net.core.somaxconn = 4096
 net.ipv4.tcp_max_syn_backlog = 8192
+net.ipv4.tcp_max_tw_buckets = $(bbr_tw_buckets "$mem" "$orig_tw")
 EOF
+  if ((ct)); then
+    cat <<EOF
+net.netfilter.nf_conntrack_max = $(bbr_conntrack_max "$mem" "$orig_ct")
+net.netfilter.nf_conntrack_tcp_timeout_established = 7200
+net.netfilter.nf_conntrack_tcp_timeout_time_wait = 30
+EOF
+  fi
+}
+
+# 开机在 systemd-sysctl 前预加载 nf_conntrack，避免重启后 conntrack sysctl 静默失效
+bbr_conntrack_persist() {  # 1 写入 / 0 清理
+  if (($1)); then
+    in_container && return 0
+    if mkdir -p "${BBR_CT_MOD%/*}" && printf '# 由 vkit 生成\nnf_conntrack\n' >"$BBR_CT_MOD" && chmod 644 "$BBR_CT_MOD"; then
+      return 0
+    fi
+    warn "写入 $BBR_CT_MOD 失败，重启后 conntrack 参数可能不生效"
+    return 1
+  fi
+  rm -f "$BBR_CT_MOD"
 }
 
 bbr_save_orig() {
@@ -4294,12 +4338,26 @@ bbr_conflicts() {
 }
 
 bbr_apply() {
-  local conf out keys
-  conf=$(bbr_conf "$@") || return 1
+  local conf out keys ct=0 orig_tw="" orig_ct=""
   bbr_save_orig
   bbr_restore_orig
+  if [[ $1 != basic ]]; then
+    orig_tw=$(sysctl -n net.ipv4.tcp_max_tw_buckets 2>/dev/null || true)
+    if [[ -e /proc/sys/net/netfilter/nf_conntrack_max ]]; then
+      ct=1
+      orig_ct=$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null || true)
+    else
+      info "未启用连接跟踪，跳过 conntrack 调优"
+    fi
+  fi
+  conf=$(bbr_conf "$1" "$2" "${3:-}" "${4:-}" "$ct" "$orig_tw" "$orig_ct") || return 1
   modprobe tcp_bbr &>/dev/null
   sysctl_write "$BBR_FILE" <<<"$conf" || { err "写入 $BBR_FILE 失败"; return 1; }
+  if grep -q '^net\.netfilter\.nf_conntrack_' "$BBR_FILE" 2>/dev/null; then
+    bbr_conntrack_persist 1 || true
+  else
+    bbr_conntrack_persist 0
+  fi
   # 注释掉 sysctl.conf 里仍由本方案设置的键，解开旧版发送队列阈值的注释。
   keys=$(sed -n 's/^\([a-z0-9._]*\) = .*/\1/p' "$BBR_FILE" | paste -sd'|' | sed 's/\./\\./g')
   sed -i -E "${keys:+/^[[:space:]]*($keys)[[:space:]]*=/s/^/# server-harden: /;}s/^# server-harden: ([[:space:]]*net\.ipv4\.tcp_notsent_lowat[[:space:]]*=)/\1/" /etc/sysctl.conf 2>/dev/null
@@ -4529,6 +4587,14 @@ bbr_snapshot() {
   v=$(sysctl -n net.ipv4.tcp_fastopen 2>/dev/null)
   echo "TCP Fast Open|$(case $v in 0) echo 关 ;; 1) echo 仅客户端 ;; 2) echo 仅服务端 ;; 3) echo 双向 ;; *) echo "${v:-?}" ;; esac)"
   echo "连接队列 somaxconn|$(sysctl -n net.core.somaxconn 2>/dev/null)"
+  echo "TIME_WAIT 桶上限|$(sysctl -n net.ipv4.tcp_max_tw_buckets 2>/dev/null)"
+  if [[ -e /proc/sys/net/netfilter/nf_conntrack_max ]]; then
+    echo "连接跟踪表上限|$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)"
+    echo "连接跟踪空闲超时|$(sysctl -n net.netfilter.nf_conntrack_tcp_timeout_established 2>/dev/null)s"
+  else
+    echo "连接跟踪表上限|—"
+    echo "连接跟踪空闲超时|—"
+  fi
   v=$(bbr_cwnd_now)
   echo "初始拥塞窗口|${v:-10（默认）}"
 }
@@ -4553,8 +4619,31 @@ bbr_diff_show() {
   echo "   ${C_D}共 $n 项有变化${C_0}"
 }
 
+# 解析带宽上限输入（Mbps）：留空输出空（自动测速），正整数输出数值（上限 100000），非法返回 1
+bbr_parse_bw() {
+  [[ $1 =~ ^[[:space:]]*$ ]] && return 0
+  [[ $1 =~ ^[[:space:]]*([0-9]+)([Mm]([Bb][Pp][Ss])?)?[[:space:]]*$ ]] || return 1
+  local s=${BASH_REMATCH[1]}
+  s=${s#"${s%%[!0]*}"}
+  [[ -n $s ]] || return 1
+  ((${#s} > 6 || s > 100000)) && s=100000
+  echo "$s"
+}
+
+bbr_ask_bw() {
+  local raw val
+  while true; do
+    read -rp " 带宽上限 Mbps（回车测速）: " raw || return 1
+    if val=$(bbr_parse_bw "$raw"); then
+      printf -v "$1" '%s' "$val"
+      return 0
+    fi
+    warn "请输入正整数，如 200（留空测速）"
+  done
+}
+
 bbr_auto() {  # bbr_auto v1|v3
-  local mem res rtt loss ok bw line before
+  local mem res rtt loss ok bw="" line before
   if [[ $1 == v3 ]]; then
     if ! bbr_is_xanmod; then
       if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 已安装，重启后再选"; return 1; fi
@@ -4566,6 +4655,7 @@ bbr_auto() {  # bbr_auto v1|v3
   elif bbr_is_xanmod; then
     err "当前是 BBRv3 内核，要用 v1 请先卸载（选 5）"; return 1
   fi
+  bbr_ask_bw bw || return 1
   mem=$(mem_mb)
   before=$(bbr_snapshot)
   info "测国内三网延迟..."
@@ -4580,25 +4670,27 @@ bbr_auto() {  # bbr_auto v1|v3
     warn "测不到延迟，按 150ms 算"; rtt=150
   fi
   ((loss >= 5)) && warn "丢包约 ${loss}%$([[ $1 == v3 ]] && echo "，这类线路 BBRv1 更好")"
-  bbr_tune_apply auto "$mem" "$rtt" "$loss" "$before"
+  bbr_tune_apply auto "$mem" "$rtt" "$loss" "$before" "$bw"
 }
 
-# 测带宽后应用：bbr_tune_apply 方案 内存MB 延迟ms 丢包% 调优前快照
+# 应用调优（未指定带宽时自动测速）：bbr_tune_apply 方案 内存MB 延迟ms 丢包% 调优前快照 [带宽Mbps]
 bbr_tune_apply() {
-  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw cur_wmem
-  # 全新机器若仍是 cubic 或默认小缓冲，先保存原值再临时开 BBR + 16MB 写缓冲测速，避免旧参数压低带宽
-  bbr_save_orig
-  cur_wmem=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
-  if [[ $(cc_now) != bbr ]] || ((cur_wmem < (16 << 20))); then
-    modprobe tcp_bbr &>/dev/null
-    sysctl -qw net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr \
-      net.core.wmem_max=$((16 << 20)) net.ipv4.tcp_wmem="4096 16384 $((16 << 20))" 2>/dev/null
-    bbr_qdisc_apply fq
-  fi
-  info "测上传带宽..."
-  bw=$(bbr_upload_mbps)
+  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw=${6:-} cur_wmem
   if [[ -z $bw ]]; then
-    warn "测速失败，按 1000Mbps 算"; bw=1000
+    # 全新机器若仍是 cubic 或默认小缓冲，先保存原值再临时开 BBR + 16MB 写缓冲测速，避免旧参数压低带宽
+    bbr_save_orig
+    cur_wmem=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
+    if [[ $(cc_now) != bbr ]] || ((cur_wmem < (16 << 20))); then
+      modprobe tcp_bbr &>/dev/null
+      sysctl -qw net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr \
+        net.core.wmem_max=$((16 << 20)) net.ipv4.tcp_wmem="4096 16384 $((16 << 20))" 2>/dev/null
+      bbr_qdisc_apply fq
+    fi
+    info "测上传带宽..."
+    bw=$(bbr_upload_mbps)
+    if [[ -z $bw ]]; then
+      warn "测速失败，按 1000Mbps 算"; bw=1000
+    fi
   fi
   ((bw > 100000)) && bw=100000
   info "带宽 ${bw}Mbps，延迟 ${rtt}ms → 缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB"
@@ -4625,11 +4717,12 @@ bbr_landing_targets() {
 }
 
 bbr_landing() {
-  local mem before relay res rtt loss ok
+  local mem before relay bw="" res rtt loss ok
   mem=$(mem_mb)
   before=$(bbr_snapshot)
   read -rp " 中转机地址（可带端口，默认 443；回车跳过）: " relay || relay=
   relay=${relay//[[:space:]]/}
+  bbr_ask_bw bw || return 1
   info "测延迟..."
   res=$(bbr_landing_targets "$relay" | bbr_probe_all)
   # 只显示名称和延迟，不回显地址
@@ -4640,7 +4733,7 @@ bbr_landing() {
   if ((ok == 0)); then
     warn "测不到延迟，按 50ms 算"; rtt=50
   fi
-  bbr_tune_apply landing "$mem" "$rtt" "$loss" "$before"
+  bbr_tune_apply landing "$mem" "$rtt" "$loss" "$before" "$bw"
 }
 
 # ---- 初始拥塞窗口（initcwnd / initrwnd）
@@ -4846,9 +4939,10 @@ bbr_menu() {
     4)
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
+      bbr_conntrack_persist 0
       bbr_cwnd_off quiet
       # 应用方案时注释掉的 sysctl.conf 同名设置，恢复回来（重启后生效）
-      sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
+      sed -i -E 's/^# server-harden: (net\.(core|ipv4|netfilter)\.)/\1/' /etc/sysctl.conf 2>/dev/null
       ok "已恢复为 $(cc_now)，队列 $(bbr_qdisc_now)"
       return ;;
     5)

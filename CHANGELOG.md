@@ -3,6 +3,10 @@
 每个版本由 `./release.sh` 发布：线上的 `v-core.sh`、`v.sh` 都带签名（`.sig`），对应 git tag。
 条目取自上次发布以来改到脚本的提交。
 
+## v1.19.5（2026-12-06）
+
+- BBR 调优：支持手动输入带宽上限，补齐高并发连接跟踪与 TIME_WAIT 桶调优并收紧小内存单流缓冲上限
+
 ## v1.19.4（2026-12-05）
 
 - BBR / sysctl 调优：保留多队列 mq、逐项校验注释拒绝项、缓冲放宽并移除 tcp_notsent_lowat、支持 networkd DHCPv4 窗口 drop-in

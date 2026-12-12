@@ -483,9 +483,9 @@ notify_ask_v6() {
 }
 
 notify_ask_geo() {
-  echo "  每周检查一次出站 IP 是否被 Google 送中，仅送中时通知"
+  echo "  每天检查一次出站 IP 是否被 Google 送中，仅送中时通知"
   echo "  有租用 IPv6 时逐条检测每条出口"
-  if confirm "开启每周 IP 送中检测？" "$([[ $TG_GEO == 1 ]] && echo Y || echo N)"; then
+  if confirm "开启每日 IP 送中检测？" "$([[ $TG_GEO == 1 ]] && echo Y || echo N)"; then
     TG_GEO=1
   else
     TG_GEO=0
@@ -502,7 +502,7 @@ notify_show() {
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
   [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
-  [[ $TG_GEO == 1 ]] && info "IP 送中检测：开（每周）"
+  [[ $TG_GEO == 1 ]] && info "IP 送中检测：开（每天）"
   (($(notify_dg_count))) && info "AI 巡检公钥：$(notify_dg_count) 把"
   (($(notify_bk_count))) && info "备份公钥：$(notify_bk_count) 把"
 }
@@ -547,7 +547,7 @@ notify_menu() {
   ui_item 11 "滥用监控（3x-ui）"
   ui_item 12 "租用 IPv6 监控"
   ui_item 13 "AI 巡检 / 备份（受限公钥）"
-  ui_item 14 "IP 送中检测（每周）"
+  ui_item 14 "IP 送中检测（每天）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;

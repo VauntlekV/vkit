@@ -878,9 +878,9 @@ ${lines%$'\n'}
   fi
 }
 
-# ---------- 每周 Google IP 送中检测 ----------
-# 每 7 天检查默认 IPv4、全部租用 IPv6（v6_addrs）与原生公网 IPv6；仅两次复测均判定送中时告警，没送中不通知
-readonly GEO_INT=604800
+# ---------- 每日 Google IP 送中检测 ----------
+# 每天检查默认 IPv4、全部租用 IPv6（v6_addrs）与原生公网 IPv6；仅两次复测均判定送中时告警，没送中不通知
+readonly GEO_INT=86400
 
 geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<GL> | err
   local fam=$1 iface=${2:-} body gl
@@ -913,7 +913,7 @@ geo_targets() {  # 每行：标签<TAB>-4|-6<TAB>源地址(可空)
   fi
 }
 
-chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检测结果
+chk_geo() {  # chk_geo [force]：force=1 时忽略 24 小时间隔并输出每条检测结果
   local force=${1:-0} label fam iface res bad="" summary=""
   ((force)) || ((NOW - ${S[geo_ts]:-0} >= GEO_INT)) || return 0
   while IFS=$'\t' read -r label fam iface; do
@@ -935,7 +935,7 @@ chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检
   done < <(geo_targets)
   [[ -n $summary ]] || return 0
   S[geo_last]=$summary
-  # 告警发送失败不推进时间戳：下次检查重测重发，不等 7 天
+  # 告警发送失败不推进时间戳：下次检查重测重发，不等下一天
   if [[ -n $bad ]]; then
     send "🚨 IP 疑似被 Google 送中 · $(host)
 --
@@ -1159,10 +1159,10 @@ status() {
   fi
   if [[ ${TG_GEO:-0} == 1 ]]; then
     if [[ -n ${S[geo_ts]:-} ]]; then
-      echo "IP 送中检测（每周，上次 $(dg_t "${S[geo_ts]}")）："
+      echo "IP 送中检测（每天，上次 $(dg_t "${S[geo_ts]}")）："
       echo "  ${S[geo_last]:-无}"
     else
-      echo "IP 送中检测（每周）：尚未运行"
+      echo "IP 送中检测（每天）：尚未运行"
     fi
   fi
 }

@@ -337,7 +337,8 @@ notify_ask_alert() {
   每 5 分钟检查一次（毫秒级开销），状态变化才推送，恢复时也会推送：
     服务停止：landing（落地机）、x-ui、easytier、nginx、fail2ban、docker 中已启用的，及你额外指定的；
     装了商家 LazyCat 多出口代理（proxy 命令）时也监控它是否在运行
-    磁盘使用 ≥ 90%、可用内存 < 5% 持续 10 分钟、证书剩余 < 14 天、月流量达到 80% / 95% / 100%
+    CPU 平均使用 ≥ 90% 连续 2 轮、可用内存 < 5% 持续 10 分钟、OOM Killer 终止进程
+    磁盘使用 ≥ 90%、证书剩余 < 14 天、月流量达到 80% / 95% / 100%
 EOF
   if ! confirm "开启异常告警？" Y; then TG_ALERT=0; return 0; fi
   TG_ALERT=1

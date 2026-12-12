@@ -270,6 +270,56 @@ chk_disk() {
     awk 'NR > 1 {sub(/%/, "", $5); print $5, $4, $6}')
 }
 
+# 两次巡检之间的整机平均值。guest 已计入 user/nice，等待 I/O 和被宿主抢占不算忙。
+chk_cpu() {
+  local user nice sys idle wait irq soft steal busy total dt db pct top
+  read -r _ user nice sys idle wait irq soft steal _ </proc/stat
+  busy=$((user + nice + sys + irq + soft))
+  total=$((busy + idle + wait + steal))
+  dt=$((total - ${S[cpu_total]:-$total}))
+  db=$((busy - ${S[cpu_busy]:-$busy}))
+  S[cpu_total]=$total S[cpu_busy]=$busy
+  if ((dt <= 0 || db < 0)); then S[cpun]=0; return 0; fi
+  pct=$((db * 100 / dt))
+  if ((pct >= 90)); then
+    S[cpun]=$((${S[cpun]:-0} + 1))
+    if ((S[cpun] >= 2)) && [[ -z ${S[cpud]:-} ]]; then
+      top=$(ps -eo pcpu=,comm= --sort=-pcpu | awk 'NR <= 3 {printf "▫️ %s　%s%%\n", $2, $1}')
+      send "🟠 CPU 持续高占用 · $(host)
+--
+📈 本轮平均 $pct%（连续 2 轮 ≥ 90%）
+--
+## 📊 占用最高
+$top
+--
+🕐 $(fmt_time "$NOW")" && S[cpud]=1
+    fi
+  else
+    S[cpun]=0
+    if ((pct < 80)) && [[ -n ${S[cpud]:-} ]]; then
+      send "✅ CPU 恢复 · $(host)
+--
+📉 本轮平均 $pct%
+--
+🕐 $(fmt_time "$NOW")" && unset "S[cpud]"
+    fi
+  fi
+}
+
+chk_oom() {
+  local kills
+  kills=$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat)
+  [[ -n $kills ]] || return 0
+  if ((kills > ${S[oom]:-$kills})); then
+    send "🔴 OOM Killer 触发 · $(host)
+--
+💥 内核因内存不足终止了 $((kills - S[oom])) 个进程
+--
+🕐 $(fmt_time "$NOW")" || return 0
+  fi
+  S[oom]=$kills
+}
+
 chk_mem() {
   local total avail pct top
   read -r total avail < <(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print t, a}' /proc/meminfo)
@@ -903,7 +953,16 @@ check() {
   if [[ ${TG_ALERT:-0} == 1 ]]; then
     chk_services
     chk_disk
+    local boot_id
+    boot_id=$(</proc/sys/kernel/random/boot_id)
+    if [[ ${S[boot_id]:-} != "$boot_id" ]]; then
+      unset 'S[cpu_total]' 'S[cpu_busy]' 'S[cpun]' 'S[cpud]'
+      [[ -n ${S[boot_id]:-} ]] && S[oom]=0
+      S[boot_id]=$boot_id
+    fi
+    chk_cpu
     chk_mem
+    chk_oom
     if ((${TG_QUOTA_GB:-0} > 0)); then chk_traffic; elif tr_on; then tr_update; fi
     chk_certs
   elif tr_on; then

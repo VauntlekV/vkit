@@ -970,6 +970,58 @@ out=$(bbr_diff_show $'方案|未设置\n拥塞控制|bbr' $'方案|自动 553Mbp
 [[ $out == *"方案"*"未设置"*"→ 自动 553Mbps/95ms"* && $out == *"拥塞控制"*"（不变）"* && $out == *"共 1 项有变化"* ]] &&
   T "bbr_diff_show" || F "bbr_diff_show" "$out"
 
+# ---------- CPU / OOM：模拟内核累计计数
+resource_lib=$TEST_TMP/resource-lib.sh
+awk '/^(chk_cpu|chk_oom|check)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh |
+  sed "s|/proc/sys/kernel/random/|$TEST_TMP/|g; s|/proc/|$TEST_TMP/|g" >"$resource_lib"
+# shellcheck disable=SC1090,SC2329
+resource_sim() (
+  declare -A S=()
+  local NOW=1700000000 step out
+  . "$resource_lib"
+  host() { echo h; }; fmt_time() { echo t; }
+  ps() { echo '95 worker'; }
+  send() { out=${1%%$'\n'*}; [[ $1 == *worker* ]] && out+=" worker"; [[ $step != *! ]]; }
+  for step in "$@"; do
+    out=""
+    if [[ $step == oom* ]]; then
+      echo "oom_kill ${step:3:1}" >"$TEST_TMP/vmstat"
+      chk_oom || echo "返回非零"
+    else
+      echo "cpu ${step%!} 0 0 0 0 0" >"$TEST_TMP/stat"
+      chk_cpu
+    fi
+    echo "${out:--}"
+  done
+)
+eq "chk_cpu：毛刺不报，连续两轮才报，去重，低于 80% 恢复" \
+  $'-\n-\n-\n-\n🟠 CPU 持续高占用 · h worker\n-\n-\n✅ CPU 恢复 · h' \
+  "$(resource_sim '0 0 0 0' '90 0 0 10' '179 0 0 21' '269 0 0 31' '359 0 0 41' '449 0 0 51' '529 0 0 71' '608 0 0 92')"
+eq "chk_oom：首次不报，增量发送失败重试，归零不报" \
+  $'-\n🔴 OOM Killer 触发 · h\n🔴 OOM Killer 触发 · h\n-\n-' \
+  "$(resource_sim oom2 oom4! oom4 oom4 oom0)"
+
+# shellcheck disable=SC1090,SC2329
+resource_boot() (
+  declare -A S=()
+  local TG_ALERT=1
+  . "$resource_lib"
+  st_load() { :; }; st_save() { :; }; tr_on() { return 1; }
+  chk_services() { :; }; chk_disk() { :; }; chk_mem() { :; }; chk_certs() { :; }
+  host() { echo h; }; fmt_time() { echo t; }
+  send() { echo "${1%%$'\n'*}"; }
+  echo 'cpu 10 0 0 90 0 0 0 0 0' >"$TEST_TMP/stat"
+  echo first >"$TEST_TMP/boot_id"
+  echo 'oom_kill 3' >"$TEST_TMP/vmstat"
+  check
+  S[cpud]=1
+  echo second >"$TEST_TMP/boot_id"
+  echo 'oom_kill 1' >"$TEST_TMP/vmstat"
+  check
+  echo "${S[oom]} ${S[cpud]:--}"
+)
+eq "check：首次静默，重启后首轮报 OOM 并清除 CPU 告警" $'🔴 OOM Killer 触发 · h\n1 -' "$(resource_boot)"
+
 # ---------- 代理用户滥用监控（notify-agent 的 xr_* 函数，单独从模板取出来测）
 xr_lib=$TEST_TMP/xr-lib.sh
 { sed -n "/^readonly XR_AWK='/,/^'\$/p" src/templates/notify-agent.sh

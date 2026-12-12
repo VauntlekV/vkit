@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.6"
+readonly SCRIPT_VERSION="1.19.7"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -2773,9 +2773,9 @@ ${lines%$'\n'}
   fi
 }
 
-# ---------- 每周 Google IP 送中检测 ----------
-# 每 7 天检查默认 IPv4、全部租用 IPv6（v6_addrs）与原生公网 IPv6；仅两次复测均判定送中时告警，没送中不通知
-readonly GEO_INT=604800
+# ---------- 每日 Google IP 送中检测 ----------
+# 每天检查默认 IPv4、全部租用 IPv6（v6_addrs）与原生公网 IPv6；仅两次复测均判定送中时告警，没送中不通知
+readonly GEO_INT=86400
 
 geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<GL> | err
   local fam=$1 iface=${2:-} body gl
@@ -2808,7 +2808,7 @@ geo_targets() {  # 每行：标签<TAB>-4|-6<TAB>源地址(可空)
   fi
 }
 
-chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检测结果
+chk_geo() {  # chk_geo [force]：force=1 时忽略 24 小时间隔并输出每条检测结果
   local force=${1:-0} label fam iface res bad="" summary=""
   ((force)) || ((NOW - ${S[geo_ts]:-0} >= GEO_INT)) || return 0
   while IFS=$'\t' read -r label fam iface; do
@@ -2830,7 +2830,7 @@ chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检
   done < <(geo_targets)
   [[ -n $summary ]] || return 0
   S[geo_last]=$summary
-  # 告警发送失败不推进时间戳：下次检查重测重发，不等 7 天
+  # 告警发送失败不推进时间戳：下次检查重测重发，不等下一天
   if [[ -n $bad ]]; then
     send "🚨 IP 疑似被 Google 送中 · $(host)
 --
@@ -3054,10 +3054,10 @@ status() {
   fi
   if [[ ${TG_GEO:-0} == 1 ]]; then
     if [[ -n ${S[geo_ts]:-} ]]; then
-      echo "IP 送中检测（每周，上次 $(dg_t "${S[geo_ts]}")）："
+      echo "IP 送中检测（每天，上次 $(dg_t "${S[geo_ts]}")）："
       echo "  ${S[geo_last]:-无}"
     else
-      echo "IP 送中检测（每周）：尚未运行"
+      echo "IP 送中检测（每天）：尚未运行"
     fi
   fi
 }
@@ -4030,9 +4030,9 @@ notify_ask_v6() {
 }
 
 notify_ask_geo() {
-  echo "  每周检查一次出站 IP 是否被 Google 送中，仅送中时通知"
+  echo "  每天检查一次出站 IP 是否被 Google 送中，仅送中时通知"
   echo "  有租用 IPv6 时逐条检测每条出口"
-  if confirm "开启每周 IP 送中检测？" "$([[ $TG_GEO == 1 ]] && echo Y || echo N)"; then
+  if confirm "开启每日 IP 送中检测？" "$([[ $TG_GEO == 1 ]] && echo Y || echo N)"; then
     TG_GEO=1
   else
     TG_GEO=0
@@ -4049,7 +4049,7 @@ notify_show() {
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
   [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
-  [[ $TG_GEO == 1 ]] && info "IP 送中检测：开（每周）"
+  [[ $TG_GEO == 1 ]] && info "IP 送中检测：开（每天）"
   (($(notify_dg_count))) && info "AI 巡检公钥：$(notify_dg_count) 把"
   (($(notify_bk_count))) && info "备份公钥：$(notify_bk_count) 把"
 }
@@ -4094,7 +4094,7 @@ notify_menu() {
   ui_item 11 "滥用监控（3x-ui）"
   ui_item 12 "租用 IPv6 监控"
   ui_item 13 "AI 巡检 / 备份（受限公钥）"
-  ui_item 14 "IP 送中检测（每周）"
+  ui_item 14 "IP 送中检测（每天）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;

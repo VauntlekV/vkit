@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.5"
+readonly SCRIPT_VERSION="1.19.6"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -2165,6 +2165,56 @@ chk_disk() {
     awk 'NR > 1 {sub(/%/, "", $5); print $5, $4, $6}')
 }
 
+# 两次巡检之间的整机平均值。guest 已计入 user/nice，等待 I/O 和被宿主抢占不算忙。
+chk_cpu() {
+  local user nice sys idle wait irq soft steal busy total dt db pct top
+  read -r _ user nice sys idle wait irq soft steal _ </proc/stat
+  busy=$((user + nice + sys + irq + soft))
+  total=$((busy + idle + wait + steal))
+  dt=$((total - ${S[cpu_total]:-$total}))
+  db=$((busy - ${S[cpu_busy]:-$busy}))
+  S[cpu_total]=$total S[cpu_busy]=$busy
+  if ((dt <= 0 || db < 0)); then S[cpun]=0; return 0; fi
+  pct=$((db * 100 / dt))
+  if ((pct >= 90)); then
+    S[cpun]=$((${S[cpun]:-0} + 1))
+    if ((S[cpun] >= 2)) && [[ -z ${S[cpud]:-} ]]; then
+      top=$(ps -eo pcpu=,comm= --sort=-pcpu | awk 'NR <= 3 {printf "▫️ %s　%s%%\n", $2, $1}')
+      send "🟠 CPU 持续高占用 · $(host)
+--
+📈 本轮平均 $pct%（连续 2 轮 ≥ 90%）
+--
+## 📊 占用最高
+$top
+--
+🕐 $(fmt_time "$NOW")" && S[cpud]=1
+    fi
+  else
+    S[cpun]=0
+    if ((pct < 80)) && [[ -n ${S[cpud]:-} ]]; then
+      send "✅ CPU 恢复 · $(host)
+--
+📉 本轮平均 $pct%
+--
+🕐 $(fmt_time "$NOW")" && unset "S[cpud]"
+    fi
+  fi
+}
+
+chk_oom() {
+  local kills
+  kills=$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat)
+  [[ -n $kills ]] || return 0
+  if ((kills > ${S[oom]:-$kills})); then
+    send "🔴 OOM Killer 触发 · $(host)
+--
+💥 内核因内存不足终止了 $((kills - S[oom])) 个进程
+--
+🕐 $(fmt_time "$NOW")" || return 0
+  fi
+  S[oom]=$kills
+}
+
 chk_mem() {
   local total avail pct top
   read -r total avail < <(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print t, a}' /proc/meminfo)
@@ -2798,7 +2848,16 @@ check() {
   if [[ ${TG_ALERT:-0} == 1 ]]; then
     chk_services
     chk_disk
+    local boot_id
+    boot_id=$(</proc/sys/kernel/random/boot_id)
+    if [[ ${S[boot_id]:-} != "$boot_id" ]]; then
+      unset 'S[cpu_total]' 'S[cpu_busy]' 'S[cpun]' 'S[cpud]'
+      [[ -n ${S[boot_id]:-} ]] && S[oom]=0
+      S[boot_id]=$boot_id
+    fi
+    chk_cpu
     chk_mem
+    chk_oom
     if ((${TG_QUOTA_GB:-0} > 0)); then chk_traffic; elif tr_on; then tr_update; fi
     chk_certs
   elif tr_on; then
@@ -3825,7 +3884,8 @@ notify_ask_alert() {
   每 5 分钟检查一次（毫秒级开销），状态变化才推送，恢复时也会推送：
     服务停止：landing（落地机）、x-ui、easytier、nginx、fail2ban、docker 中已启用的，及你额外指定的；
     装了商家 LazyCat 多出口代理（proxy 命令）时也监控它是否在运行
-    磁盘使用 ≥ 90%、可用内存 < 5% 持续 10 分钟、证书剩余 < 14 天、月流量达到 80% / 95% / 100%
+    CPU 平均使用 ≥ 90% 连续 2 轮、可用内存 < 5% 持续 10 分钟、OOM Killer 终止进程
+    磁盘使用 ≥ 90%、证书剩余 < 14 天、月流量达到 80% / 95% / 100%
 EOF
   if ! confirm "开启异常告警？" Y; then TG_ALERT=0; return 0; fi
   TG_ALERT=1

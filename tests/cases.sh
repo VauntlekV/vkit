@@ -1131,7 +1131,7 @@ v6_sim() (
   v6_probe() { [[ -z ${1:-} || " $DOWN " != *" $1 "* ]]; }
   v6_binds() { printf '%s\n' $BINDS; }
   ip() { local a; for a in $ALL; do echo "2: eth0 inet6 $a/128 scope global"; done; }
-  send() { out+="${1%%$'\n'*}"; local l; while read -r l; do [[ $l == [➖➕❌🌐]* ]] && out+=" ${l//\`/}"; done <<<"$1"; [[ $SENDOK == 1 ]]; }
+  send() { out+="${1%%$'\n'*}"; local l; while read -r l; do [[ $l == [🔴🟢❌🌐]* ]] && out+=" ${l//\`/}"; done <<<"${1#*$'\n'}"; [[ $SENDOK == 1 ]]; }
   local step out
   for step in "$@"; do
     IFS='|' read -r ADDRS DOWN ALL BINDS SENDOK <<<"$step"
@@ -1141,7 +1141,7 @@ v6_sim() (
 )
 A=2001:db8::a B=2001:db8::b C=2001:db8::c
 eq "chk_v6：首次只记下地址；变化连续 2 次一致才报" \
-  $'-\n-\n🔄 租用 IPv6 变化 · h ➖ '"$B"' ➕ '"$C"$'\n-' \
+  $'-\n-\n🔄 租用 IPv6 变化 · h 🔴 − '"$B"' 🟢 + '"$C"$'\n-' \
   "$(v6_sim "$A $B" "$A $C" "$A $C" "$A $C")"
 eq "chk_v6：变化中途又变回去不报" $'-\n-\n-\n-' "$(v6_sim "$A $B" "$A $C" "$A $B" "$A $B")"
 eq "chk_v6：连续 3 次不通才报，只报一次，恢复时报" \

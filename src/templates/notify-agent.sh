@@ -811,8 +811,8 @@ chk_v6() {
     S[v6_pend]="#$cur"
   else
     lines=""
-    for a in $(v6_minus "${S[v6_set]}" "$cur"); do lines+="➖ \`$a\`"$'\n'; done
-    for a in $(v6_minus "$cur" "${S[v6_set]}"); do lines+="➕ \`$a\`"$'\n'; done
+    for a in $(v6_minus "${S[v6_set]}" "$cur"); do lines+="🔴 − \`$a\`"$'\n'; done
+    for a in $(v6_minus "$cur" "${S[v6_set]}"); do lines+="🟢 + \`$a\`"$'\n'; done
     send "🔄 租用 IPv6 变化 · $(host)
 --
 ${lines}📦 现有 $(wc -w <<<"$cur") 个

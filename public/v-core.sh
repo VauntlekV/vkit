@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.8"
+readonly SCRIPT_VERSION="1.19.9"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -5596,16 +5596,16 @@ easytier_menu() {
 # ---------- 19. 3x-ui（可选 Nginx 伪装站） ----------
 # 四种模式（XUI_SITE + XUI_TARGET + XUI_SPLIT）：
 #   1 = 带伪装站（XUI_SITE=1，XUI_TARGET 空）：需要自己的域名，Reality 回落到本机 nginx 伪装站
-#   3 = 借别人的网站 + 自己的域名发订阅（XUI_SITE=1，XUI_TARGET=别人的网站）：节点 Target / SNI 是 XUI_TARGET:443，
+#   3 = 借别人的网站 + 自己的域名发订阅（XUI_SITE=1，XUI_TARGET=别人的网站）：节点 SNI 是 XUI_TARGET，
 #       XUI_DOMAIN 只用来签证书、在公网订阅端口上发订阅（nginx 仍听本机回落端口，给手动加的入站用）
 #   2 = 不要伪装站（XUI_SITE=0）：只填 Reality 目标域名（借用别人的网站，如 www.sony.jp，存在 XUI_DOMAIN），
-#       Target 直接是 域名:443，不装 nginx、不申请证书、不开 80；订阅服务关闭，部署完直接给 vless:// 分享链接
+#       和模式 3 一样由本机 Xray 过滤回落 SNI，不装 nginx、不申请证书、不开 80；订阅服务关闭，部署完直接给 vless:// 分享链接
 #   4 = 443 按 SNI 分流（XUI_SITE=1，XUI_TARGET=别人的网站，XUI_SPLIT=1）：443 由 nginx stream 接，只看 SNI 不解密：
 #       SNI 是 XUI_DOMAIN → 本机伪装站（真证书，订阅也走这里，不另开订阅端口）；SNI 是 XUI_TARGET → Xray Reality 入站
 #       （只听 127.0.0.1:$XUI_XRAY_PORT，订阅里经 externalProxy 写成 XUI_DOMAIN:443）；其它 SNI 拒绝握手。
 #       两路都带 PROXY 协议（伪装站在 127.0.0.1:$XUI_PP_PORT 收），Xray 看到的仍是客户端真实 IP（限 IP、滥用监控要用）
 # 下面说的 nginx / certbot / 订阅只在 XUI_SITE=1（模式 1、3、4）
-# 模式 1-3：443 留给 Xray（脚本经面板 API 自动建 VLESS + Reality 入站和客户端），nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
+# 模式 1：443 留给 Xray，nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
 # 的回落目标：未通过 Reality 认证的连接被原样转给 nginx，看到的是一个普通静态站。
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
 # 面板与订阅服务都只听 127.0.0.1，面板走 ssh -L。订阅经 nginx 挂在伪装站域名的随机路径下，并且走单独的公网
@@ -5617,6 +5617,7 @@ readonly XUI_DIR=/usr/local/x-ui
 readonly XUI_BIN=$XUI_DIR/x-ui
 readonly XUI_DB=/etc/x-ui/x-ui.db
 readonly XUI_UNIT=x-ui
+readonly XUI_GUARD_PORT=4431
 readonly XUI_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/x-ui || echo /etc/systemd/system/x-ui.service)
 readonly XUI_CONF=$STATE_DIR/xui.conf
 # Alpine 的 nginx.conf 只 include http.d/*.conf
@@ -5651,9 +5652,14 @@ xui_mode() {
 # Reality 入站监听：模式 4 躲在 nginx stream 后面只听本机，其它模式直接听 443
 xui_in_port() { if xui_split; then echo "$XUI_XRAY_PORT"; else echo 443; fi; }
 xui_in_listen() { if xui_split; then echo 127.0.0.1; fi; }
-# Reality 的 SNI，和回落目标：带伪装站时是本机 nginx，否则是目标网站本身
+# 模式 2、3 只允许匹配目标 SNI 的回落；模式 4 已由 nginx stream 过滤。
 xui_sni() { if ((XUI_SITE)) && [[ -n $XUI_TARGET ]]; then echo "$XUI_TARGET"; else echo "$XUI_DOMAIN"; fi; }
-xui_target() { if xui_borrow; then echo "$(xui_sni):443"; else echo "127.0.0.1:$XUI_TLS_PORT"; fi; }
+xui_guarded() { xui_borrow && ! xui_split; }
+xui_target() {
+  if xui_split; then echo "$(xui_sni):443"
+  elif xui_guarded; then echo "127.0.0.1:$XUI_GUARD_PORT"
+  else echo "127.0.0.1:$XUI_TLS_PORT"; fi
+}
 
 xui_arch() {
   case $(uname -m) in
@@ -6202,6 +6208,63 @@ xui_remark_tpl() {
   echo "${flag:+$flag }{{INBOUND}}"
 }
 
+# 回落入站用 IP 占位，避免嗅探不到 SNI 时原始目标域名也能命中放行规则。
+# 只有白名单命中才由专用 freedom 出站转到真实目标。
+xui_guard_template() {
+  jq -ce --arg sni "$1" --argjson port "$XUI_GUARD_PORT" '
+    .inbounds |= ((. // []) | map(select(.tag != "vkit-fallback")))
+    | .outbounds |= ((. // []) | map(select(.tag != "vkit-target" and .tag != "vkit-deny")))
+    | .routing.rules |= ((. // []) | map(select(.inboundTag != ["vkit-fallback"])))
+    | if $sni == "" then . else
+        .inbounds += [{tag:"vkit-fallback", listen:"127.0.0.1", port:$port, protocol:"dokodemo-door",
+          settings:{address:"127.0.0.1",port:443,network:"tcp"},
+          sniffing:{enabled:true,destOverride:["tls"],routeOnly:true}}]
+        | .outbounds += [{tag:"vkit-target",protocol:"freedom",settings:{redirect:($sni+":443")}},
+                         {tag:"vkit-deny",protocol:"blackhole",settings:{}}]
+        | .routing.rules = [
+            {type:"field",inboundTag:["vkit-fallback"],domain:[("full:"+$sni)],outboundTag:"vkit-target"},
+            {type:"field",inboundTag:["vkit-fallback"],outboundTag:"vkit-deny"}
+          ] + .routing.rules
+      end'
+}
+
+# 部署前允许本次会释放的旧监听，停服后再严格复查。
+xui_guard_port_check() {
+  local busy tpl=$1
+  busy=$(ss -Htlnp "sport = :$XUI_GUARD_PORT" 2>/dev/null)
+  if [[ $2 == preflight ]]; then
+    busy=$(grep -vE '"(xray[^"]*|x-ui)"' <<<"$busy")
+    if [[ $3 == "$XUI_GUARD_PORT" || $4 == "$XUI_GUARD_PORT" ]]; then
+      busy=$(grep -v '"nginx"' <<<"$busy")
+    fi
+  fi
+  if [[ $XUI_PANEL_PORT == "$XUI_GUARD_PORT" || $XUI_SUB_PORT == "$XUI_GUARD_PORT" || -n $busy ]] ||
+    { ((XUI_SITE)) && [[ $XUI_SUB_PUB == "$XUI_GUARD_PORT" || $XUI_TLS_PORT == "$XUI_GUARD_PORT" ]]; } ||
+    { [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null &&
+      [[ -n $(xui_sql "SELECT id FROM inbounds WHERE port=$XUI_GUARD_PORT LIMIT 1;") ]]; } ||
+    { [[ -n $tpl ]] && jq -e --arg port "$XUI_GUARD_PORT" 'any(.inbounds[]?; .tag != "vkit-fallback" and (.port | tostring) == $port)' <<<"$tpl" >/dev/null; }; then
+    err "端口 $XUI_GUARD_PORT 用于 Reality 回落，不能与其它服务共用"
+    return 1
+  fi
+}
+
+xui_sync_guard() {
+  local tpl sni=""
+  tpl=$(xui_tpl) || return 1
+  if xui_guarded; then
+    sni=$(xui_sni)
+    if [[ -z $tpl ]]; then
+      tpl=$(xui_tpl_default) || { err "取默认 Xray 模板失败"; return 1; }
+      svc_stop "$XUI_UNIT"
+    fi
+    xui_guard_port_check "$tpl" stopped || return 1
+  elif [[ $tpl != *vkit-fallback* && $tpl != *vkit-target* && $tpl != *vkit-deny* ]]; then
+    return 0
+  fi
+  tpl=$(xui_guard_template "$sni" <<<"$tpl") || return 1
+  xui_db_set xrayTemplateConfig "$tpl"
+}
+
 # 面板 / 订阅只听本机，订阅地址用伪装站域名 + 公网订阅端口 + 随机路径（不要伪装站时订阅关闭）
 xui_apply_settings() {
   # 旧版部署没有 Clash 路径 / 公网订阅端口：补上并让 nginx 反代、监听
@@ -6240,7 +6303,11 @@ xui_apply_settings() {
   xui_db_set subClashURI "$(xui_sub_base)$XUI_CLASH_PATH"
   xui_db_set subClashAutoDetect true
   xui_db_set subClashUserAgentRegex ""
-  xui_sync_inbound
+  if ! xui_sync_guard || ! xui_sync_inbound; then
+    err "同步 Reality 配置失败"
+    svc_restart "$XUI_UNIT"
+    return 1
+  fi
   svc_restart "$XUI_UNIT"
   sleep 2
   if xui_active; then
@@ -6297,10 +6364,11 @@ xui_geodata_sources() {
 # 开启时把 domainStrategy 从 AsIs 改成 IPIfNonMatch，否则解析到内网的域名（如 127-0-0-1.nip.io）不走 IP 规则，绕过内网拦截
 readonly XUI_RULES_JQ='
   def core: del(.ruleTag, .type, .enabled);
+  def first_rule: .outboundTag == "api" or .inboundTag == ["vkit-fallback"];
   [(.routing.rules // [])[] | select((.ruleTag // "") | startswith("server-harden-") | not)] as $rest
   | [$new[] | . as $n
       | select(any($rest[]; .outboundTag == "blocked" and .enabled != false and core == ($n | core)) | not)] as $add
-  | .routing.rules = [$rest[] | select(.outboundTag == "api")] + $add + [$rest[] | select(.outboundTag != "api")]
+  | .routing.rules = [$rest[] | select(first_rule)] + $add + [$rest[] | select(first_rule | not)]
   | if ($add | length) == 0 or any(.outbounds[]?; .tag == "blocked") then .
     else .outbounds += [{"tag": "blocked", "protocol": "blackhole", "settings": {}}] end
   | if ($new | length) > 0 and (.routing.domainStrategy // "AsIs") == "AsIs"
@@ -7023,10 +7091,10 @@ xui_ext_proxy() {
 # 还改监听（443 ↔ 127.0.0.1:XUI_XRAY_PORT）、tag、PROXY 协议和 externalProxy。
 # 只改本脚本创建形式的入站：在 443 或 XUI_XRAY_PORT 上，Target 指向本机或等于上次的目标（XUI_OLD_TARGET）；
 # 手工改成别的目标的不动。听 443 且不进模式 4 时不碰 externalProxy / PROXY 协议（面板里手动设的保留）
-XUI_OLD_TARGET=""
 xui_sync_inbound() {
-  local t n sni port listen base full ss
+  local t n sni port listen base full ss old
   t=$(xui_target) sni=$(xui_sni) port=$(xui_in_port) listen=$(xui_in_listen)
+  old=${XUI_OLD_TARGET:-$sni:443}
   base="json_set(stream_settings, '\$.realitySettings.target', '$t', '\$.realitySettings.serverNames', json_array('$sni'))"
   full="json_set($base, '\$.tcpSettings.acceptProxyProtocol', json('$(xui_split && echo true || echo false)'),
     '\$.externalProxy', json('$(xui_ext_proxy)'))"
@@ -7037,9 +7105,9 @@ xui_sync_inbound() {
     WHERE port IN (443${XUI_XRAY_PORT:+, $XUI_XRAY_PORT}) AND json_valid(stream_settings)
       AND json_extract(stream_settings, '\$.security') = 'reality'
       AND (json_extract(stream_settings, '\$.realitySettings.target') LIKE '127.0.0.1:%'
-        OR json_extract(stream_settings, '\$.realitySettings.target') = '$XUI_OLD_TARGET')
+        OR json_extract(stream_settings, '\$.realitySettings.target') = '$old')
       AND (port != $port OR json(stream_settings) != $ss);
-    SELECT changes();")
+    SELECT changes();") || return 1
   ((${n:-0} > 0)) || return 0
   warn "Reality 入站已更新：$(xui_split && echo "听 127.0.0.1:$port（nginx 在 443 按 SNI 转入）" || echo "听 443")，目标 $sni"
   warn "客户端需重新$( ((XUI_SITE)) && echo 更新订阅 || echo 导入链接)"
@@ -7158,9 +7226,10 @@ xui_deploy() {
     warn "sites-enabled/default 若占用 80 default_server，nginx 会报错"
   fi
   xui_load
+  local XUI_OLD_TARGET="" old_tls=$XUI_TLS_PORT
   local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE old_pub=$XUI_SUB_PUB old_mode v
   old_mode=$(xui_mode)
-  [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET=$(xui_target); }
+  [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET="$(xui_sni):443"; }
   ui_item 1 "带伪装站（需自己的域名，有订阅）"
   ui_item 2 "不要伪装站（借用别人的网站，只给链接）"
   ui_item 3 "借用别人的网站 + 自己的域名发订阅"
@@ -7209,6 +7278,8 @@ xui_deploy() {
     err "端口 $v 已被占用"; return 1
   fi
   XUI_TLS_PORT=$v
+  elif [[ $mode == 3 && $XUI_TLS_PORT == "$XUI_GUARD_PORT" ]]; then
+    XUI_TLS_PORT=$(rand_free_port)
   elif ((XUI_SITE)) && [[ $first == 1 ]] && [[ -n $(ss -Htln "sport = :$XUI_TLS_PORT" 2>/dev/null) ]] &&
        ! ss -Htlnp "sport = :$XUI_TLS_PORT" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
     XUI_TLS_PORT=$(rand_free_port)   # 模式 3、4 不问本机端口，默认的被占了就换一个
@@ -7250,6 +7321,13 @@ xui_deploy() {
 
   local has_inbound="" busy
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_main)
+  if xui_guarded; then
+    local tpl=""
+    if [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && command -v jq &>/dev/null; then
+      tpl=$(xui_tpl) || { err "读取 Xray 模板失败"; return 1; }
+    fi
+    xui_guard_port_check "$tpl" preflight "$old_tls" "$old_pub" || return 1
+  fi
   # 443 要给 Xray（模式 4 给 nginx stream）：被别的程序（如另装的 nginx / caddy）占着就起不来
   busy=$(ss -Htlnp 'sport = :443' 2>/dev/null)
   if [[ -n $busy && $busy != *'"xray'* && $busy != *'"x-ui'* ]] && ! [[ -f $XUI_STREAM && $busy == *'"nginx"'* ]]; then
@@ -7365,24 +7443,8 @@ xui_deploy() {
 # 结果放 XUI_PICKED（交互输入，不能在 $(...) 里调）
 XUI_PICKED=""
 xui_ask_target() {
-  local v d
   command -v curl &>/dev/null || pkg_install curl || return 1
-  ld_sni_pick_default "$1"
-  d=$LD_SNI_DEF
-  while :; do
-    read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
-    v=${v:-$d}
-    v=${v,,}
-    valid_domain "$v" || { err "域名无效：$v"; continue; }
-    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
-    if ld_sni_check "$v"; then
-      confirm "使用 $v？" Y && break
-      continue
-    fi
-    ld_sni_suggest
-    confirm "仍然使用 $v？" N && break
-  done
-  XUI_PICKED=$v
+  ld_sni_ask "$1" XUI_PICKED
 }
 
 xui_info() {
@@ -7436,6 +7498,7 @@ xui_status() {
   fi
   echo "${C_W}监听端口${C_0}"
   local ports="80|443|$XUI_TLS_PORT|$XUI_PANEL_PORT|$XUI_SUB_PORT${XUI_SUB_PUB:+|$XUI_SUB_PUB}"
+  xui_guarded && ports+="|$XUI_GUARD_PORT"
   xui_split && ports+="|$XUI_XRAY_PORT|$XUI_PP_PORT"
   ss -Htlnp 2>/dev/null | awk -v p=":($ports)\$" '$4 ~ p {print "    " $4, $6}'
   echo "${C_W}3x-ui 最近日志${C_0}"
@@ -8094,40 +8157,40 @@ ld_port_conflict() {
 }
 
 # Reality 目标网站检查：TLS1.3（+ HTTP/2，curl 支持时），顺带测本机到它的 TCP 连接耗时
-# 微软系域名用的人太多、特征明显，不允许用；走 Cloudflare 的网站不推荐（Reality 握手转发到 CF 节点，与本机 IP 段对不上）。
-# 长流量库（各地都测）+ 本机在美西 / 日本 / 香港 / 新加坡（及周边）时的就近库，一起并发测速，挑延迟最低的作默认值；
-# 都连不上时默认 Sony 日本官网。
-readonly LD_SNI_DEFAULT=www.sony.jp
-# 长流量库：大公司 / 开源项目的下载与更新站，长时间大流量连接是常态；可以走 CDN（Fastly、Akamai、CloudFront 等），
-# 但不走 Cloudflare。2026-12 在东京、洛杉矶、香港、新加坡、法兰克福实测都是 TLS1.3 + H2 + X25519、无 Cloudflare。
-readonly LD_SNI_LONG=(
-  addons.mozilla.org download-installer.cdn.mozilla.net archive.mozilla.org www.mozilla.org support.mozilla.org
-  steamcdn-a.akamaihd.net epicgames-download1.akamaized.net gamedownloads-rockstargames-com.akamaized.net
-  vod-secure.twitch.tv download.nvidia.com swdist.apple.com dl.dell.com downloadmirror.intel.com
-  ardownload2.adobe.com download.docker.com files.pythonhosted.org deb.debian.org dl-cdn.alpinelinux.org
-  dlcdn.apache.org static.rust-lang.org dl.k8s.io dl.flathub.org cdn.openbsd.org
+# 各地都测机房测速站，再加测本地区网站。只选直连域名，排除 CDN。
+readonly LD_SNI_SPEED=(
+  # 亚太
+  lg.tok.hosthatch.com lg.sel.hosthatch.com lg.hkg.hosthatch.com lg.sgp.hosthatch.com
+  lg.syd.hosthatch.com mel-au-ping.vultr.com bom-in-ping.vultr.com del-in-ping.vultr.com blr-in-ping.vultr.com
+  # 北美、南美
+  lg.lax.hosthatch.com lg.chi.hosthatch.com lg.nyc.hosthatch.com tor-ca-ping.vultr.com
+  mex-mx-ping.vultr.com sao-br-ping.vultr.com scl-cl-ping.vultr.com
+  # 欧洲
+  lg.ams.hosthatch.com lg.sto.hosthatch.com lg.osl.hosthatch.com lg.lon.hosthatch.com
+  lg.vie.hosthatch.com lg.zrh.hosthatch.com fra-de-ping.vultr.com waw-pl-ping.vultr.com
+  par-fr-ping.vultr.com man-uk-ping.vultr.com mad-es-ping.vultr.com
+  # 中东、非洲
+  tlv-il-ping.vultr.com jnb-za-ping.vultr.com
 )
-# 就近库：大学 / 研究机构 / 当地企业官网，不走 CDN（Cloudflare、Akamai、Fastly、CloudFront、Imperva、EdgeOne 等都排除），
-# 服务器在当地机房或当地云区域，TLS1.3 + H2，不含微软 / 谷歌 / 苹果这类跨国大厂。2026-11 在当地实测；延迟相同时排前面的优先。
+# 就近库：当地大学、研究机构和企业官网
 readonly LD_SNI_US_WEST=(
   www.sdsc.edu www.ics.uci.edu www.sandiego.edu www.washington.edu www.reed.edu www.up.edu
-  www.unr.edu foothill.edu www.hmc.edu www.library.ucla.edu www.cpp.edu www.lmu.edu
+  www.unr.edu foothill.edu www.hmc.edu www.cpp.edu www.lmu.edu
   www.csueastbay.edu www.calacademy.org www.sonic.com www.quadranet.com
 )
 readonly LD_SNI_JP=(
-  www.tmu.ac.jp www.toyo.ac.jp www.tufs.ac.jp www.saitama-u.ac.jp www.u-toyama.ac.jp www.ynu.ac.jp
+  www.tmu.ac.jp www.toyo.ac.jp www.tufs.ac.jp www.saitama-u.ac.jp www.u-toyama.ac.jp
   www.kanazawa-u.ac.jp www.aoyama.ac.jp www.chuo-u.ac.jp www.konan-u.ac.jp www.ritsumei.ac.jp
   www.ryukoku.ac.jp www.hit-u.ac.jp www.nig.ac.jp www.seinan-gu.ac.jp www.kindai.ac.jp
   www.yamada-denki.jp www.nojima.co.jp
 )
 readonly LD_SNI_HK=(
   hkust.edu.hk lib.hku.hk www.hkapa.edu www.chuhai.edu.hk www.hsu.edu.hk www.um.edu.mo
-  www.hkah.org.hk www.hktvmall.com www.hkisp.org.hk www.citybus.com.hk www.sogo.com.hk
+  www.hkah.org.hk www.hkisp.org.hk www.citybus.com.hk www.sogo.com.hk
 )
 readonly LD_SNI_SG=(
-  www.tll.org.sg www.oldchangkee.com www.stengg.com www.mustafa.com.sg www.transcab.com.sg
-  www.sunteccity.com.sg www.bestdenki.com.sg www.aztech.com www.sea.com www.shopee.sg
-  www.astons.com.sg www.tanglinclub.org.sg www.paragon.com.sg www.guocoland.com.sg www.yakun.com www.tunglok.com
+  www.tll.org.sg www.stengg.com www.transcab.com.sg
+  www.bestdenki.com.sg www.aztech.com www.sea.com www.guocoland.com.sg
 )
 # 地区判断：Cloudflare trace 的 loc（IP 所在国家）；美国 / 加拿大再看 colo（就近机房），落在这些机房才算美西
 readonly LD_SNI_TRACE=https://www.cloudflare.com/cdn-cgi/trace
@@ -8138,9 +8201,13 @@ ld_sni_banned() {
   [[ $d == *microsoft* ]] ||
     [[ $d =~ (^|\.)(msn|bing|live|office|office365|azure|azureedge|windows|windowsupdate|xbox|skype|msedge)\.(com|net)$ ]]
 }
-# 响应头带 cf-ray / server: cloudflare 即走 Cloudflare
-ld_sni_cf() {
-  curl -sI --max-time 5 "https://$1/" 2>/dev/null | grep -qiE '^(cf-ray:|server: *cloudflare)'
+# 只认服务商特征，普通反代也会设置 Via / X-Cache。
+ld_sni_cdn() {
+  grep -Eqi '^(cf-ray|cf-cache-status|x-amz-cf-(id|pop)|x-akamai-[^:]+|x-fastly-[^:]+|fastly-debug-digest|x-nf-request-id|x-hcdn-[^:]+|x-iinfo|eo-ray|x-cdn-request-id):|^server:[[:space:]]*(cloudflare|akamaighost|cloudfront|netlify|hcdn|tencentedgeone|bunnycdn|cdnfly)|^(via|x-cache|x-cdn):.*(cloudfront|imperva|akamai|fastly)|^x-served-by:[[:space:]]*cache-[a-z]{3}[0-9]+-' <<<"$2" && return 0
+  # getent 能返回系统解析器提供的别名，不额外安装 dig。
+  local names=$1
+  if command -v getent >/dev/null; then names+=" $(getent hosts "$1" 2>/dev/null)"; fi
+  grep -Eqi '\.(cloudflare\.net|cloudfront\.net|akamaized\.net|akamai(hd|edge)?\.net|akadns\.net|edgesuite\.net|edgekey\.net|fastlylb\.net|fastly(-edge|dns)?\.(net|com)|netlify\.app|webaccel\.jp|cdn\.hstgr\.net|incapdns\.net|b-cdn\.net|edgeone\.app|eo\.dnse[0-9]+\.com|cdn\.dnsv1\.com|alicdn\.com|kunlun[a-z]*\.com)\.?([[:space:]]|$)' <<<"$names"
 }
 ld_curl_h2() { curl -V 2>/dev/null | grep -qw HTTP2; }
 # ld_sni_probe 域名 h2(0/1) → "HTTP版本 毫秒"（毫秒是 TCP 握手耗时，不含 DNS 解析）
@@ -8149,18 +8216,22 @@ ld_sni_probe() {
   local h2=()
   (($2)) && h2=(--http2)
   # 只要握手结果：HEAD 不下正文；curl 失败（超时等）时再试一次（不用 --retry：遇到 503 会复用连接，耗时变 0）
-  out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
+  out=$(curl -sI --tlsv1.3 "${h2[@]}" --max-time 5 \
     -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) ||
-    out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
+    out=$(curl -sI --tlsv1.3 "${h2[@]}" --max-time 5 \
       -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) || return 1
-  LC_ALL=C awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"$out"
+  ld_sni_cdn "$1" "$out" && return 2
+  LC_ALL=C awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"${out##*$'\n'}"
 }
 ld_sni_check() {
   local h2=0 r
   ld_curl_h2 && h2=1
-  r=$(ld_sni_probe "$1" "$h2") || { warn "$1 连不上或不支持 TLS1.3"; return 1; }
+  r=$(ld_sni_probe "$1" "$h2") || {
+    if (($? == 2)); then err "$1 检测到 CDN，不能用作 Reality 目标"; return 2; fi
+    warn "$1 连不上或不支持 TLS1.3"
+    return 1
+  }
   if ((h2)) && [[ ${r%% *} != 2 ]]; then warn "$1 不支持 HTTP/2（协商到 HTTP/${r%% *}）"; return 1; fi
-  ld_sni_cf "$1" && { warn "$1 走 Cloudflare，不适合做 Reality 目标"; return 1; }
   ok "$1 可用，延迟 ${r#* }ms"
 }
 # ld_cf_trace → Cloudflare trace 原文（优先 IPv4），取不到时返回 1（3x-ui 订阅旗帜也用它）
@@ -8202,11 +8273,11 @@ ld_sni_rank() {
   rm -f "$dir"/*
   rmdir "$dir"
 }
-# 测速长流量库 + 本机地区的就近库：LD_SNI_RANK 是可用的「毫秒 域名」（按延迟排序，同延迟长流量库在前），
-# LD_SNI_BEST 是最快且不走 Cloudflare 的
+# 测速站库 + 本机地区的就近库：LD_SNI_RANK 是可用的「毫秒 域名」（按延迟排序，同延迟测速站库在前），
+# LD_SNI_BEST 是排除已识别 CDN 后最快的
 LD_SNI_RANK="" LD_SNI_BEST=""
 ld_sni_auto() {
-  local region name="" ms d
+  local region name="" ms
   local -a near=()
   LD_SNI_RANK="" LD_SNI_BEST=""
   region=$(ld_sni_region)
@@ -8217,40 +8288,44 @@ ld_sni_auto() {
     sg) name=新加坡; near=("${LD_SNI_SG[@]}") ;;
   esac
   if [[ -n $name ]]; then
-    info "本机在${name}，测速 ${#LD_SNI_LONG[@]} 个长流量网站 + ${#near[@]} 个就近网站 ..."
+    info "本机在${name}，测速 ${#LD_SNI_SPEED[@]} 个测速站 + ${#near[@]} 个就近网站 ..."
   else
-    info "本机不在就近库地区，测速 ${#LD_SNI_LONG[@]} 个长流量网站 ..."
+    info "本机不在就近库地区，测速 ${#LD_SNI_SPEED[@]} 个测速站 ..."
   fi
-  LD_SNI_RANK=$(ld_sni_rank "${LD_SNI_LONG[@]}" "${near[@]}")
-  [[ -n $LD_SNI_RANK ]] || { warn "预设网站都连不上，默认 $LD_SNI_DEFAULT"; return 1; }
-  while read -r ms d; do
-    ld_sni_cf "$d" && continue
-    LD_SNI_BEST=$d
-    ok "推荐 $d，延迟 ${ms}ms"
-    return 0
-  done <<<"$LD_SNI_RANK"
-  return 1
+  LD_SNI_RANK=$(ld_sni_rank "${LD_SNI_SPEED[@]}" "${near[@]}")
+  [[ -n $LD_SNI_RANK ]] || { warn "没有可用的预设网站，请手动输入"; return 1; }
+  read -r ms LD_SNI_BEST <<<"$LD_SNI_RANK"
+  ok "推荐 $LD_SNI_BEST，延迟 ${ms}ms"
 }
 # Reality 目标默认值放 LD_SNI_DEF（设全局变量，不能在 $(...) 里调）：
-# 已有的沿用（换了已导入的客户端就连不上），没有就用按地区挑出的，都没有用 Sony
+# 已有的沿用（换了已导入的客户端就连不上），没有就用按地区挑出的，没有可用候选时手动输入
 ld_sni_pick_default() {
-  local cur=$1
-  ld_sni_banned "$cur" && { warn "$cur 是微软系域名，已禁用"; cur=""; }
+  local cur=${1,,} rc=0
+  if ld_sni_banned "$cur"; then
+    warn "$cur 是微软系域名，已禁用"
+    cur=""
+  elif [[ -n $cur ]]; then
+    ld_sni_probe "$cur" 0 >/dev/null || rc=$?
+    if ((rc == 2)); then
+      warn "$cur 已检测到 CDN，请更换目标并更新客户端"
+      cur=""
+    fi
+  fi
   ld_sni_auto
-  LD_SNI_DEF=${cur:-${LD_SNI_BEST:-$LD_SNI_DEFAULT}}
+  LD_SNI_DEF=${cur:-$LD_SNI_BEST}
   if [[ -n $cur && -n $LD_SNI_BEST && $cur != "$LD_SNI_BEST" ]]; then
     info "回车沿用 $cur，换推荐的就输入 $LD_SNI_BEST"
   fi
   return 0
 }
-# 测速结果按长流量库 / 就近库分开，各列延迟最低的 5 个
+# 测速结果按测速站库 / 就近库分开，各列延迟最低的 5 个
 ld_sni_suggest() {
-  local d ms long="" near=""
+  local d ms speed="" near=""
   [[ -n $LD_SNI_RANK ]] || return 0
   while read -r ms d; do
-    if [[ " ${LD_SNI_LONG[*]} " == *" $d "* ]]; then long+="    $d  ${ms}ms"$'\n'; else near+="    $d  ${ms}ms"$'\n'; fi
+    if [[ " ${LD_SNI_SPEED[*]} " == *" $d "* ]]; then speed+="    $d  ${ms}ms"$'\n'; else near+="    $d  ${ms}ms"$'\n'; fi
   done <<<"$LD_SNI_RANK"
-  [[ -n $long ]] && { info "长流量网站："; printf '%s' "$long" | head -n 5; }
+  [[ -n $speed ]] && { info "测速站："; printf '%s' "$speed" | head -n 5; }
   [[ -n $near ]] && { info "就近网站："; printf '%s' "$near" | head -n 5; }
   return 0
 }
@@ -8275,24 +8350,35 @@ ld_sni_test() {
     ld_sni_check "$v"
   done
 }
-# Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
-ld_ask_reality() {
+# 两个部署入口共用同一套检查，结果写入第二个参数指定的变量。
+ld_sni_ask() {
   local v d
-  ld_sni_pick_default "$LD_VL_SNI"
+  ld_sni_pick_default "$1"
   d=$LD_SNI_DEF
   while :; do
-    read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
+    read -rp "Reality 目标网站（就近、不走 CDN）${d:+[$d]}: " v || return 1
     v=${v:-$d}
+    [[ -n $v ]] || { err "请输入目标域名"; continue; }
+    v=${v,,}
     valid_domain "$v" || { err "域名格式不对：$v"; continue; }
     ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
     if ld_sni_check "$v"; then
       confirm "使用 $v？" Y && break
       continue
+    elif (($? == 2)); then
+      [[ $d == "$v" ]] && d=""
+      ld_sni_suggest
+      continue
     fi
     ld_sni_suggest
     confirm "仍然使用 $v？" N && break
   done
-  LD_VL_SNI=$v
+  printf -v "$2" %s "$v"
+}
+
+# Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
+ld_ask_reality() {
+  ld_sni_ask "$LD_VL_SNI" LD_VL_SNI || return 1
   [[ -n $LD_VL_PRIV ]] || ld_gen_reality || { err "生成 Reality 密钥失败"; return 1; }
   [[ -n $LD_VL_SID ]] || LD_VL_SID=$(ld_rand 8)
 }

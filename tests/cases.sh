@@ -263,7 +263,7 @@ eq "非微软域名不误伤" "" "$good"
 
 # Reality 预设库：域名格式对、不含微软系、不重复
 bad="" seen=" "
-for d in "${LD_SNI_LONG[@]}" "${LD_SNI_US_WEST[@]}" "${LD_SNI_JP[@]}" "${LD_SNI_HK[@]}" "${LD_SNI_SG[@]}"; do
+for d in "${LD_SNI_SPEED[@]}" "${LD_SNI_US_WEST[@]}" "${LD_SNI_JP[@]}" "${LD_SNI_HK[@]}" "${LD_SNI_SG[@]}"; do
   { valid_domain "$d" && ! ld_sni_banned "$d" && [[ $seen != *" $d "* ]]; } || bad+=" $d"
   seen+="$d "
 done
@@ -274,6 +274,40 @@ eq "Reality 地区：美西 / 美东 / 日本 / 韩国 / 香港 / 台湾 / 新�
   "us-west||jp|jp|hk|hk|sg|sg|" \
   "$(sni_region US LAX)|$(sni_region US IAD)|$(sni_region JP NRT)|$(sni_region KR ICN)|$(sni_region HK HKG)|$(sni_region TW TPE)|$(sni_region SG SIN)|$(sni_region MY KUL)|$(sni_region DE FRA)"
 eq "Reality 地区：trace 取不到时为空" "" "$( (curl() { return 7; }; ld_sni_region) )"
+eq "Reality 测速：排除 CDN 响应头和 DNS 别名，保留普通反代" "5 direct.com" "$(
+  ld_curl_h2() { return 0; }
+  getent() { [[ $2 == alias.com ]] && echo '192.0.2.1 a.edgesuite.net alias.com'; }
+  curl() {
+    case ${!#} in
+      https://cf.com/) echo 'CF-Ray: abc' ;;
+      https://aws.com/) echo 'x-amz-cf-pop: NRT' ;;
+      https://fast.com/) echo 'X-Served-By: cache-nrt1234-NRT' ;;
+      *) echo 'Via: 1.1 Caddy' ;;
+    esac
+    printf '\r\n2 0.001 0.006'
+  }
+  ld_sni_rank cf.com aws.com fast.com alias.com direct.com)"
+eq "Reality CDN：Akamai、Fastly 别名和后缀边界" "1110" "$(
+  getent() { echo "192.0.2.1 $alias"; }
+  for alias in a.akamaiedge.net foo.akadns.net dualstack.x.fastlylb.net. x.fastlylb.net.example.org; do
+    if ld_sni_cdn site.org ""; then printf 1; else printf 0; fi
+  done)"
+(
+  warn() { :; }; info() { :; }; err() { echo "$*" >&2; }
+  ld_sni_auto() { LD_SNI_BEST=$best; }
+  ld_sni_probe() { [[ $1 == old.example.org ]] && return 2; echo "2 1"; }
+  ld_curl_h2() { return 0; }; ok() { :; }; confirm() { return 0; }
+  best=new.example.org
+  ld_sni_pick_default old.example.org
+  eq "Reality 旧 CDN 改推可用域名" "$best" "$LD_SNI_DEF"
+  ld_sni_pick_default keep.example.org
+  eq "Reality 直连旧目标仍可沿用" keep.example.org "$LD_SNI_DEF"
+  xui_ask_target old.example.org <<<""
+  eq "3x-ui 旧 CDN 回车使用新推荐" "$best" "$XUI_PICKED"
+  best="" LD_VL_SNI=old.example.org LD_VL_PRIV=test LD_VL_SID=ab
+  ld_ask_reality <<< $'\nUPPER.EXAMPLE.ORG' 2>"$TEST_TMP/sni-err"
+  eq "Reality 无默认时空输入提示，手填转小写" "请输入目标域名|upper.example.org" "$(<"$TEST_TMP/sni-err")|$LD_VL_SNI"
+)
 # 并发测速：只留可用的（H2 时要求协商到 HTTP/2），按延迟排序，同延迟按传入顺序
 eq "Reality 测速排序" $'5 b.com\n5 e.com\n30 a.com' "$(
   ld_curl_h2() { return 0; }
@@ -549,8 +583,8 @@ eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"
 # ---------- 3x-ui 三种部署模式：Reality 目标 / SNI / nginx 监听
 xm() { (XUI_SITE=$1 XUI_DOMAIN=$2 XUI_TARGET=$3 XUI_TLS_PORT=8443; echo "$(xui_mode)|$(xui_target)|$(xui_sni)"); }
 eq "3x-ui 模式 1：回落本机 nginx，SNI 是自己的域名" "1|127.0.0.1:8443|my.example.com" "$(xm 1 my.example.com "")"
-eq "3x-ui 模式 2：目标是别人的网站" "2|www.sony.jp:443|www.sony.jp" "$(xm 0 www.sony.jp "")"
-eq "3x-ui 模式 3：目标借别人的，订阅用自己的域名" "3|www.sony.jp:443|www.sony.jp" "$(xm 1 my.example.com www.sony.jp)"
+eq "3x-ui 模式 2：目标是别人的网站" "2|127.0.0.1:4431|www.sony.jp" "$(xm 0 www.sony.jp "")"
+eq "3x-ui 模式 3：目标借别人的，订阅用自己的域名" "3|127.0.0.1:4431|www.sony.jp" "$(xm 1 my.example.com www.sony.jp)"
 xn() { (XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=$1 XUI_TLS_PORT=8443 XUI_SUB_PUB=34567 XUI_SUB_PATH=/s/ XUI_SUB_PORT=2096
   xui_cert() { echo "$TEST_TMP/cert"; }; nginx() { echo "nginx version: nginx/1.26.0" >&2; }; et_ipv6_ok() { return 1; }
   mkdir -p "$TEST_TMP/cert"; echo x >"$TEST_TMP/cert/fullchain.pem"; xui_nginx_conf | grep -cE 'listen (127\.0\.0\.1:8443|34567) ssl' | tr '\n' ' '
@@ -590,6 +624,15 @@ if command -v sqlite3 >/dev/null; then
   sqlite3 "$sdb" "CREATE TABLE inbounds (id integer PRIMARY KEY, port integer, listen text, tag text, stream_settings text);
     INSERT INTO inbounds VALUES (1, 443, '', 'in-443-tcp', '{\"security\":\"reality\",\"externalProxy\":[],\"realitySettings\":{\"target\":\"www.sony.jp:443\",\"serverNames\":[\"www.sony.jp\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false}}');
     INSERT INTO inbounds VALUES (2, 1443, '', 'in-1443-tcp', '{\"security\":\"reality\",\"realitySettings\":{\"target\":\"127.0.0.1:8443\",\"serverNames\":[\"my.example.com\"]}}');"
+  for mode in 2 3; do
+    eq "3x-ui 模式 $mode 旧版直接目标升级为本机回落" "127.0.0.1:4431" "$(
+      xui_sql() { sqlite3 "$sdb" "$1"; }; warn() { :; }
+      XUI_SITE=$((mode - 2)) XUI_DOMAIN=www.sony.jp XUI_TARGET="" XUI_XRAY_PORT="" XUI_SPLIT=0 XUI_OLD_TARGET=""
+      if ((XUI_SITE)); then XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp; fi
+      xui_sync_inbound
+      xui_sql "SELECT json_extract(stream_settings, '\$.realitySettings.target') FROM inbounds WHERE id=1;")"
+    sqlite3 "$sdb" "UPDATE inbounds SET stream_settings=json_set(stream_settings,'\$.realitySettings.target','www.sony.jp:443') WHERE id=1;"
+  done
   ys() { (xui_sql() { sqlite3 -separator $'\t' "$sdb" "$1"; }; warn() { :; }
     XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp XUI_XRAY_PORT=24443 XUI_TLS_PORT=8443 XUI_SPLIT=$1
     XUI_OLD_TARGET=www.sony.jp:443; xui_sync_inbound
@@ -603,7 +646,7 @@ if command -v sqlite3 >/dev/null; then
        XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp XUI_XRAY_PORT=24443 XUI_SPLIT=1 XUI_OLD_TARGET=www.sony.jp:443
        xui_sync_inbound | grep -c changed)"
   eq "3x-ui 同步：回到模式 3，入站回 443，去掉 PROXY 协议和 externalProxy" \
-    "1|443||in-443-tcp|0||www.sony.jp:443 2|1443||in-1443-tcp|||127.0.0.1:8443" "$(ys 0)"
+    "1|443||in-443-tcp|0||127.0.0.1:4431 2|1443||in-1443-tcp|||127.0.0.1:8443" "$(ys 0)"
 else
   S "3x-ui 同步进出模式 4（没有 sqlite3）"
 fi
@@ -612,6 +655,37 @@ fi
 xr_geo=$(xui_geodata_sources)
 xr_jq() { jq -c --argjson new "$1" --argjson geo "$xr_geo" --arg cron "$XUI_GEO_CRON" "$XUI_RULES_JQ" <<<"$2"; }
 tpl0='{"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"outbounds":[{"tag":"direct","protocol":"freedom"}]}'
+base_guard=$(jq -c '.inbounds = [{tag:"api", port:62789}]' <<<"$tpl0")
+guard=$(xui_guard_template example.org <<<"$base_guard")
+eq "3x-ui 回落：重配更新白名单和转发地址，不重复添加" "$guard" \
+  "$(xui_guard_template old.example.org <<<"$guard" | xui_guard_template example.org)"
+eq "3x-ui 回落：开启通用拦截后仍先精确放行再拒绝" \
+  "127.0.0.1:4431|full:example.org|vkit-target|vkit-deny|example.org:443" \
+  "$(xr_jq "$(xui_block_rules)" "$guard" | jq -r '[.inbounds[-1] | "\(.listen):\(.port)"] + [.routing.rules[0].domain[0],.routing.rules[:2][].outboundTag,.outbounds[1].settings.redirect] | join("|")')"
+eq "3x-ui 回落：退出模式 2/3 时还原原有模板" "$base_guard" "$(xui_guard_template "" <<<"$guard")"
+(
+  ss() { echo "$listener"; }; err() { :; }; xui_sql() { :; }
+  XUI_SITE=1 XUI_PANEL_PORT=20001 XUI_SUB_PORT=20002 XUI_SUB_PUB=20003 XUI_TLS_PORT=8443 listener=""
+  eq "3x-ui 预检：空模板不调用 jq" "" "$(
+    jq() { echo unexpected >&2; }
+    xui_guard_port_check "" preflight 8443 "" 2>&1)"
+  for port in XUI_PANEL_PORT XUI_SUB_PORT XUI_SUB_PUB XUI_TLS_PORT; do
+    eq "3x-ui 预检：$port 不得占用回落端口" 1 "$(printf -v "$port" %s 4431; xui_guard_port_check "$guard" preflight 8443 ""; echo $?)"
+  done
+  listener='"nginx"'
+  eq "3x-ui 预检：只放过即将迁移的 nginx，停服后严格复查" "101" "$(
+    xui_guard_port_check "$guard" preflight 8443 ""; printf %s $?
+    xui_guard_port_check "$guard" preflight 4431 ""; printf %s $?
+    xui_guard_port_check "$guard" stopped; printf %s $?)"
+  listener='"xray-linux"'
+  eq "3x-ui 预检：允许已有回落，拒绝其它模板入站占用" "01" "$(
+    xui_guard_port_check "$guard" preflight 8443 ""; printf %s $?
+    xui_guard_port_check '{"inbounds":[{"port":4431}]}' preflight 8443 ""; printf %s $?)"
+  xui_tpl() { echo '{"outbounds":[{"tag":"vkit-deny"}]}'; }
+  xui_db_set() { jq -r '.outbounds | length' <<<"$2"; }
+  XUI_TARGET=""
+  eq "3x-ui 清理：仅剩拒绝出站也能清除" 0 "$(xui_sync_guard)"
+)
 on=$(xr_jq "$(xui_block_rules)" "$tpl0")
 eq "3x-ui 拦截：开启后标准源 6 个、默认 cron、IPIfNonMatch、规则在 api 之后" \
   "6|0 4 * * *|IPIfNonMatch|api,server-harden-private" \

@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.7"
+readonly SCRIPT_VERSION="1.19.8"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -2706,8 +2706,8 @@ chk_v6() {
     S[v6_pend]="#$cur"
   else
     lines=""
-    for a in $(v6_minus "${S[v6_set]}" "$cur"); do lines+="➖ \`$a\`"$'\n'; done
-    for a in $(v6_minus "$cur" "${S[v6_set]}"); do lines+="➕ \`$a\`"$'\n'; done
+    for a in $(v6_minus "${S[v6_set]}" "$cur"); do lines+="🔴 − \`$a\`"$'\n'; done
+    for a in $(v6_minus "$cur" "${S[v6_set]}"); do lines+="🟢 + \`$a\`"$'\n'; done
     send "🔄 租用 IPv6 变化 · $(host)
 --
 ${lines}📦 现有 $(wc -w <<<"$cur") 个

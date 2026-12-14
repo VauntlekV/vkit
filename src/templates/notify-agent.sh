@@ -994,6 +994,25 @@ upd_scan() {
 }
 
 # ---------- 每日摘要（静音推送） ----------
+daily_sources() {
+  local names=${CONF%/*}/ssh-sources
+  if [[ ! -f $names ]]; then
+    awk 'NR <= 3 {printf "　▫️ `%s` × %s\n", $2, $1}'
+    return
+  fi
+  awk '
+    FILENAME != "-" {if (NF == 2) name[$1]=$2; next}
+    {
+      ip=$2; line=sprintf("`%s` × %s", ip, $1)
+      if (ip in name) known[++k]="　▫️ " name[ip] " " line
+      else unknown[++u]="　⚠️ 未识别 " line
+    }
+    END {
+      for (i=1; i<=u+k && i<=15; i++) print (i<=u ? unknown[i] : known[i-u])
+      if (u+k>15) print "　另有 " u+k-15 " 个来源未显示"
+    }' "$names" -
+}
+
 daily() {
   NOW=$(date +%s)
   st_load
@@ -1044,7 +1063,7 @@ $(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
   nf=$(grep -c . <<<"$fails"); nfi=$(sort -u <<<"$fails" | grep -c .)
   nok=$(grep -c . <<<"$oks")
   okips=""
-  ((nok)) && okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "　▫️ `%s` × %s\n", $2, $1}')
+  ((nok)) && okips=$(sort <<<"$oks" | uniq -c | sort -rn | daily_sources)
   msg+="
 --
 ## 🔐 安全（24 小时）

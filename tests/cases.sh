@@ -1302,6 +1302,12 @@ eq "ensure_include：Include 已是第一条指令时不动" $'# c\n\ninclude /e
 eq "ensure_include：没有 Include 时加到顶部" $'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n.' "$(inc_case 'Port 22\n')"
 
 
+awk '/^daily_sources\(\) {/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh >"$TEST_TMP/sources.sh"
+printf '192.0.2.1 aws\n2001:db8::1 test\n' >"$TEST_TMP/ssh-sources"
+# shellcheck disable=SC1090
+out=$(. "$TEST_TMP/sources.sh"; CONF=$TEST_TMP/notify.conf daily_sources <<< $'9 192.0.2.1\n8 2001:db8::1\n1 192.0.2.10' | paste -sd'|')
+eq "每日摘要：未知来源优先，IPv4 和 IPv6 精确匹配" '　⚠️ 未识别 `192.0.2.10` × 1|　▫️ aws `192.0.2.1` × 9|　▫️ test `2001:db8::1` × 8' "$out"
+
 # ---------- 巡检摘要（notify-agent 的 dg_* 函数）
 dg_lib=$TEST_TMP/dg-lib.sh
 awk '/^dg_(diff|clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh >"$dg_lib"

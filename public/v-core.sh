@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.10"
+readonly SCRIPT_VERSION="1.19.11"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -1919,6 +1919,7 @@ fmt_gb() { awk -v b="$1" 'BEGIN{printf "%.2f GB", b / 1e9}'; }
 readonly SEP='━━━━━━━━━━━━━━━━'
 tg_html() {
   sed -e 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' -e '1s/.*/<b>&<\/b>/' -e "s/^--\$/$SEP/" \
+    -e 's/^\([0-9][0-9]* 次\)　`/<b>\1<\/b>　`/' \
     -e 's/^## \(.*\)/<b>\1<\/b>/' -e 's/`\([^`]\{1,\}\)`/<code>\1<\/code>/g' <<<"$1"
 }
 tg_plain() { sed -e "s/^--\$/$SEP/" -e 's/^## //' -e 's/`\([^`]\{1,\}\)`/\1/g' <<<"$1"; }
@@ -2609,6 +2610,16 @@ xr_feed() {
   [[ -n $SB_FROM ]] && { echo; xr_sb_src "$SB_FROM"; }
 }
 
+xr_sources() {
+  local item
+  local -a items
+  read -ra items <<<"$1"
+  echo "📍 来源连接次数"
+  for item in "${items[@]}"; do
+    printf '%s 次　`%s`\n' "${item##*×}" "${item%×*}"
+  done
+}
+
 chk_xray() {
   local -A msg=() kinds=() srcs=()
   local e used last k t mins head txt XR_FROM XR_LEN XR_SKIP SB_FROM
@@ -2652,7 +2663,7 @@ chk_xray() {
   for e in "${!msg[@]}"; do
     head="👤 用户　\`$e\`"
     [[ -n ${srcs[$e]:-} ]] && head+="
-📍 来源　\`${srcs[$e]}\`"
+$(xr_sources "${srcs[$e]}")"
     txt="⚠️ 代理用户异常 · $(host)
 --
 $head

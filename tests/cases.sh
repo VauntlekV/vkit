@@ -1099,12 +1099,31 @@ eq "check：首次静默，重启后首轮报 OOM 并清除 CPU 告警" $'🔴 O
 # ---------- 代理用户滥用监控（notify-agent 的 xr_* 函数，单独从模板取出来测）
 xr_lib=$TEST_TMP/xr-lib.sh
 { sed -n "/^readonly XR_AWK='/,/^'\$/p" src/templates/notify-agent.sh
-  awk '/^(xr_[a-z_]+|chk_xray|al_[a-z_]+|dg_clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } >"$xr_lib"
+  awk '/^(xr_[a-z_]+|chk_xray|al_[a-z_]+|dg_clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } |
+  sed "s|/var/lib/xui-access|$TEST_TMP/archive|g;s|/var/log/x-ui/access.log|$TEST_TMP/access.log|g" >"$xr_lib"
 # xr_run 函数调用...：子 shell 里跑，S（状态数组）与本文件的 S()（SKIP）同名，先去掉函数
 # shellcheck disable=SC1090
 xr_run() ( unset -f S; declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900 XR_MAXREAD=33554432 XR_SB_UNIT=none; . "$xr_lib"; "$@" )
 xr_line() { printf '2026/11/16 18:18:37.1 from %s accepted %s [in >> %s] email: %s\n' "$@"; }
 xr_f() { awk -F'\037' -v f="$1" '{print $f}'; }   # 取 xr_scan 输出的第 f 列
+xr_inspect_test() (
+  STATE=$TEST_TMP DG_LINES=10
+  host() { echo test; }
+  dg_t() { echo "$1"; }
+  systemctl() { [[ $3 == xui-access-archive.service ]]; }
+  local line midnight
+  line=$(xr_line 192.0.2.1:1234 tcp:example.org:443 direct u1)
+  midnight=$(date -d '2026-11-17 00:00' +%s)
+  echo "${line/16 18:18:37/16 23:59:59}" >"$STATE/access.log.1"
+  echo "${line/16 18:18:37/17 00:00:00}" >"$STATE/access.log"
+  xr_inspect_raw u1 "$((midnight-1))" "$midnight" | awk '/^连接 /{print $2+0}'
+  mkdir "$STATE/archive"
+  cp "$STATE/access.log.1" "$STATE/archive/20261116235959.log"
+  cp "$STATE/access.log" "$STATE/archive/20261117000000.log"
+  xr_inspect_raw u1 "$((midnight-1))" "$((midnight+1))" | awk '/^连接 /{print $2+0}'
+)
+eq "inspect：原日志排除终点，跨天归档不重复读取当天" $'1\n2' "$(xr_run xr_inspect_test)"
+
 
 out=$(xr_run xr_sources '192.0.2.1×201 2001:db8::1×95')
 eq "xr_sources：次数在前，双栈地址分行" $'📍 来源连接次数\n201 次　`192.0.2.1`\n95 次　`2001:db8::1`' "$out"

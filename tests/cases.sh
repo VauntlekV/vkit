@@ -1106,6 +1106,9 @@ xr_run() ( unset -f S; declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=360
 xr_line() { printf '2026/11/16 18:18:37.1 from %s accepted %s [in >> %s] email: %s\n' "$@"; }
 xr_f() { awk -F'\037' -v f="$1" '{print $f}'; }   # 取 xr_scan 输出的第 f 列
 
+out=$(xr_run xr_sources '192.0.2.1×201 2001:db8::1×95')
+eq "xr_sources：次数在前，双栈地址分行" $'📍 来源连接次数\n201 次　`192.0.2.1`\n95 次　`2001:db8::1`' "$out"
+
 al_t() { al_save k1 u1 t1; NOW=1700000100; al_save k2 u2 't2 `x`'; al_list 1700000000; }
 out=$(AL_DIR=$TEST_TMP/al xr_run al_t 2>&1 | grep -v '^以下')
 eq "al_save / al_list：只列起点之后的告警，去掉反引号" $'@@ ALERT 1700000100\nuser: u2\nt2 x' "$out"

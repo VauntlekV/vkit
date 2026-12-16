@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.11"
+readonly SCRIPT_VERSION="1.19.12"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -3496,14 +3496,29 @@ xr_inspect_raw() {
         $2 / 1e9, $3 / 1e9, ($4 > 0 ? sprintf("，限额 %.0f GB", $4 / 1e9) : ""), ($6 > 0 ? sprintf("，%d 分钟前在线", (now - $6 / 1000) / 60) : "") }'
   fi
   echo "滥用监控阈值（每 5 分钟）：单目标端口 ${TG_XR_VPORTS:-20}，单端口主机 ${TG_XR_SWEEP:-50}，单目标连接 ${TG_XR_BRUTE:-200}，目标 IP ${TG_XR_DST:-300}，端口 ${TG_XR_PORTS:-100}，拦截 ${TG_XR_BLOCK:-20}，来源网段 ${TG_XR_SRC:-4}；不监控的目标：${TG_XR_TRUST:-无}"
-  [[ -r $log ]] || { echo "访问日志不存在"; return 1; }
-  data=$({ for f in "$log.1" "$log"; do [[ -r $f ]] && tail -n "$DG_LINES" "$f"; done
+  local archive=/var/lib/xui-access day last
+  local -a logs
+  if [[ $log == /var/log/x-ui/access.log && -d $archive ]]; then
+    systemctl is-active -q xui-access-archive.service || return 1
+    # inspect 最多 6 小时，跨午夜时读两天，归档已包含当天的原始日志。
+    day=$(date -d "@$a" +%Y%m%d)
+    last=$(date -d "@$((b-1))" +%Y%m%d)
+    logs=("$archive/$day"*.log)
+    [[ $last == "$day" ]] || logs+=("$archive/$last"*.log)
+  else
+    [[ -r $log ]] || { echo "访问日志不存在"; return 1; }
+    logs=("$log.1" "$log")
+  fi
+  data=$({ for f in "${logs[@]}"; do
+             [[ -r $f ]] || continue
+             if [[ $f == "$archive/"* ]]; then cat "$f"; else tail -n "$DG_LINES" "$f"; fi
+           done
            systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null && xr_sb_src "$a"; } |
     awk -v s="$sa" -v t="$sb" -v u="$u" "$XR_AWK"'
       $1 == "@sb" { if (xr_clean($2) == u) print; next }
-      { ts = substr($0, 1, 19); if (ts < s || ts > t) next
+      { ts = substr($0, 1, 19); if (ts < s || ts >= t) next
         if (xr_user() == u) print }')
-  [[ -n $data ]] || { echo "时段内没有这个用户的访问日志（3x-ui 每天清空访问日志）"; return 0; }
+  [[ -n $data ]] || { echo "时段内没有这个用户的访问日志"; return 0; }
   awk "$XR_AWK"'
     $1 == "@sb" { SB[$3]++; next }
     { for (f = 1; f < NF; f++) if ($f == "from") break

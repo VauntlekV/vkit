@@ -51,7 +51,7 @@ PR 要通过 GitHub Actions 的 `test` 才能合并；main 不能强推、不能
 
 - **菜单项 / 直达参数**：只改 `src/menu.sh` 的 `menu_items`。已有编号不要变动，新增项往后排。
 - **界面**：标题用 `title`，菜单项用 `ui_item 编号 "标题（说明）"`，输入用 `ui_prompt 变量`；结尾的（说明）自动以暗色单独显示。
-  主菜单标题宽度不超过 22（一个汉字算 2）。
+  主菜单标题宽度不超过 26（一个汉字算 2）。
 - **模板**：`src/templates/` 中的文件原样嵌入脚本，占位符写作 `@@NAME@@`，由 `tpl_render` 填充。
   修改服务文件模板后，确认 `tests/golden/` 的差异符合预期，再执行 `tests/render-units.sh dist/v-core.sh tests/golden` 更新。
 - **新模块**：在 `src/modules/` 新建文件，常量放在文件开头，并加入 `build.sh` 的 `FILES`；函数使用模块前缀（`ld_`、`xui_` 等）。

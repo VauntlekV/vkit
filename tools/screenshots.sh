@@ -15,6 +15,7 @@ demo() {
     hostname() { echo demo; }
     term_cols() { echo 100; }
     sshd_get() { case $1 in passwordauthentication) echo no ;; permitrootlogin) echo prohibit-password ;; esac; }
+    menu_checked() { [[ $1 == setup_fail2ban || $1 == setup_auto_updates ]]; }
     key_count() { echo 2; }
     ssh_ports() { echo 22; }
     ensure_shortcut() { :; }

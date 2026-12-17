@@ -171,9 +171,16 @@ done
 bad=""
 while IFS='|' read -r num flag fn label help; do
   [[ -n $num && $num != @* ]] || continue
-  str_width "$label"; ((REPLY <= 22)) || bad+=" $num($REPLY)"
+  str_width "$label"; ((REPLY <= 26)) || bad+=" $num($REPLY)"
 done < <(menu_items)
-eq "菜单标题宽度 ≤ 22" "" "$bad"
+eq "菜单标题宽度 ≤ 26" "" "$bad"
+marks=$(
+  fail2ban-client() { :; }
+  ufw() { :; }
+  auto_updates_on() { return 0; }
+  menu_render 40 | grep '✓' | awk '{print $1}' | paste -sd' '
+)
+eq "主菜单仅标记已安装和已开启的项目" "8 10 13" "$marks"
 for c in 120 80 60 40; do
   out=$(menu_render "$c" | sed 's/\x1b\[[0-9;]*m//g')
   over="" ends=()

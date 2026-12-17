@@ -18,7 +18,7 @@ ensure_syslog() {
 }
 
 setup_fail2ban() {
-  title "Fail2ban 防爆破"
+  title "安装 Fail2ban"
   pkg_install fail2ban python3-systemd nftables || return 1
   local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry logf=""
   if ! has_systemd; then
@@ -79,7 +79,7 @@ client_ip() { local c=${SSH_CLIENT:-}; echo "${c%% *}"; }
 
 # ---------- 9. Fail2ban 管理 ----------
 f2b_manage() {
-  title "Fail2ban 管理"
+  title "管理 Fail2ban"
   if ! svc_active fail2ban; then
     warn "Fail2ban 未运行"; return 1
   fi

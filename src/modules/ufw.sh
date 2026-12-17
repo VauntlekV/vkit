@@ -9,7 +9,7 @@ valid_port_spec() {
 ufw_show_status() { ufw status "$@" | sed -E 's/(#.*) \(server-harden\)$/\1 (vkit)/'; }
 
 setup_ufw() {
-  title "UFW 防火墙"
+  title "安装 UFW 防火墙"
   if firewalld_active; then err "firewalld 在运行，不能同时用 UFW"; return 1; fi
   pkg_install ufw || return 1
   local p extra ok_ports=()
@@ -35,7 +35,7 @@ setup_ufw() {
 
 # ---------- 11. UFW 规则管理 ----------
 ufw_manage() {
-  title "UFW 规则管理"
+  title "管理 UFW 规则"
   ufw_active || { warn "UFW 未启用"; return 1; }
   ufw_show_status numbered | sed 's/^/    /'
   echo

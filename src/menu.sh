@@ -3,7 +3,7 @@
 # 每行「编号|直达参数|入口函数|菜单标题|参数说明」，@ 开头的行是分组标题：
 #   编号为空 = 只有直达参数；直达参数为空 = 只在菜单里；参数说明为空时用菜单标题
 #   菜单编号是对外约定（提示语里会写「菜单 16」），新增项往后排，不要重排
-#   菜单标题尽量短（显示宽度 ≤ 22，一个汉字算 2），主菜单要排两列；细节放进子菜单
+#   菜单标题尽量短（显示宽度 ≤ 26，一个汉字算 2），主菜单要排两列；细节放进子菜单
 # 标题里可以写 $(...)：每次显示菜单时现算（如 Alpine 上的附注）
 menu_items() {
   cat <<EOF
@@ -13,38 +13,38 @@ menu_items() {
 3||manage_keys|查看 / 删除公钥|
 4||disable_password_login|关闭密码登录|
 5||enable_password_login|开启密码登录|
-6||ssh_hardening|SSH 加固|
+6||ssh_hardening|加固 SSH|
 @账户与防护
 7||change_root_password|修改 root 密码|
-8||setup_fail2ban|Fail2ban 防爆破|
-9||f2b_manage|Fail2ban 管理|
-10||setup_ufw|UFW 防火墙|
-11||ufw_manage|UFW 规则管理|
+8||setup_fail2ban|安装 Fail2ban|
+9||f2b_manage|管理 Fail2ban|
+10||setup_ufw|安装 UFW 防火墙|
+11||ufw_manage|管理 UFW 规则|
 |--ufw-sync|ufw_sync||按监听端口同步 UFW 规则
-12||setup_docker_ufw|Docker 与 UFW|
-13||setup_auto_updates|自动安全更新|
-14||setup_sysctl|内核参数加固|
-15||notify_menu|Telegram 通知|
+12||setup_docker_ufw|修复 Docker 与 UFW 冲突|
+13||setup_auto_updates|开启自动安全更新|
+14||setup_sysctl|加固内核参数|
+15||notify_menu|配置 Telegram 通知|
 @网络
-16||bbr_menu|BBR 拥塞控制|
-17|--ipv6|ipv6_menu|IPv4 / IPv6 管理|IPv4 优先 / IPv6 管理
-18|--easytier|easytier_menu|EasyTier 组网|EasyTier 组网
-19|--xui|xui_menu|3x-ui|3x-ui 面板
-20||landing_menu|落地 / 直连 / 中转节点|
+16||bbr_menu|配置 BBR 拥塞控制|
+17|--ipv6|ipv6_menu|管理 IPv4 / IPv6|IPv4 优先 / IPv6 管理
+18|--easytier|easytier_menu|管理 EasyTier 组网|EasyTier 组网
+19|--xui|xui_menu|管理 3x-ui 面板|3x-ui 面板
+20||landing_menu|管理落地 / 直连 / 中转节点|
 |--landing|cli_landing||节点管理，同 v nat
 |--landing-info|cli_landing_info||打印节点链接，同 v nat --info
 |--relay|cli_relay||本机作中转
 |--route|cli_route||分流规则：v --route '规则'
 @其它
-21|--status|security_status|安全状态检查|仅输出安全状态
+21|--status|security_status|检查安全状态|仅输出安全状态
 22||wizard|一键加固向导|
 23|--rollback|rollback_menu|回滚 SSH 配置|
 @系统
 24|--reinstall|reinstall_debian13|重装 Debian 13$( ((IS_ALPINE)) && echo "（不可用）")|重装为 Debian 13（清空系统盘）
 25|--reinstall-cancel|ri_cancel|撤销重装|
-26||shortcut_menu|快捷命令 v|
-27|--swap|swap_menu|Swap 虚拟内存|
-28|--journald|jd_menu|日志大小上限|
+26||shortcut_menu|管理快捷命令 v|
+27|--swap|swap_menu|管理 Swap 虚拟内存|
+28|--journald|jd_menu|设置日志大小上限|
 EOF
 }
 
@@ -64,6 +64,15 @@ menu_rule() {
   echo "${C_D}${line// /─}${C_0}"
 }
 
+menu_checked() {
+  case $1 in
+    setup_fail2ban) command -v fail2ban-client >/dev/null ;;
+    setup_ufw) command -v ufw >/dev/null ;;
+    setup_auto_updates) auto_updates_on ;;
+    *) return 1 ;;
+  esac
+}
+
 # menu_render [终端列数]：分组排成两列（放不下时一列），每组标题后接一条分隔线。
 # 先算出每行的显示宽度再补空格对齐（中文占 2 列，不能用 printf 的 %-Ns）
 menu_render() {
@@ -77,6 +86,7 @@ menu_render() {
     if [[ $num == @* ]]; then
       g=$((g + 1)); g_name[g]=${num#@}; g_items[g]=""
     elif [[ -n $num ]]; then
+      menu_checked "$fn" && label+=" ✓"
       g_items[g]+="$num"$'\t'"$label"$'\n'
       str_width "$label"; ((REPLY + 6 > item_w)) && item_w=$((REPLY + 6))
     fi
@@ -98,6 +108,7 @@ menu_render() {
     while IFS=$'\t' read -r num label; do
       [[ -n $num ]] || continue
       str_width "$label"; w=$((REPLY + 6))
+      label=${label/%✓/${C_G}✓${C_0}}
       if [[ $num == "$MENU_FEATURED" ]]; then
         rows+=("  ${C_Y}$(printf '%2s' "$num")  ${C_W}${label}${C_0}")
       else

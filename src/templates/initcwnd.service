@@ -1,6 +1,6 @@
 # 由 vkit 生成
 [Unit]
-Description=Set initcwnd / initrwnd on default routes (vkit)
+Description=Set HTB and initcwnd / initrwnd on default routes (vkit)
 After=network-online.target systemd-networkd.service
 Wants=network-online.target
 PartOf=systemd-networkd.service

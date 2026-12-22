@@ -21,4 +21,4 @@ for alp in 0 1; do
 done
 xui_initd >"$out/xui-openrc"
 bbr_cwnd_unit >"$out/initcwnd-service"
-tpl_render initcwnd_sh WIN=32 >"$out/initcwnd-sh"
+tpl_render initcwnd_sh WIN=32 RATE=285 >"$out/initcwnd-sh"

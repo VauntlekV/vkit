@@ -496,9 +496,9 @@ EOF
   rm -f "$BBR_FILE"
 )
 eq "bbr_buf_cap 小内存" $((8 << 20)) "$(bbr_buf_cap 256)"
-eq "bbr_buf_cap 512M 套餐（实测 464M）" $((8 << 20)) "$(bbr_buf_cap 464)"
-eq "bbr_buf_cap 1G 套餐（实测 967M）" $((16 << 20)) "$(bbr_buf_cap 967)"
-eq "bbr_buf_cap 2G 套餐（实测 1950M）" $((32 << 20)) "$(bbr_buf_cap 1950)"
+eq "bbr_buf_cap 512M 套餐（实测 464M）" $((16 << 20)) "$(bbr_buf_cap 464)"
+eq "bbr_buf_cap 1G 套餐（实测 967M）" $((32 << 20)) "$(bbr_buf_cap 967)"
+eq "bbr_buf_cap 2G 套餐（实测 1950M）" $((64 << 20)) "$(bbr_buf_cap 1950)"
 eq "bbr_buf_cap 4G" $((64 << 20)) "$(bbr_buf_cap 4096)"
 eq "bbr_tw_buckets 档位" "8192|16384|32768|65536" "$(bbr_tw_buckets 464)|$(bbr_tw_buckets 967)|$(bbr_tw_buckets 1950)|$(bbr_tw_buckets 967 65536)"
 eq "bbr_conntrack_max 档位与保底" "16384|32768|65536|131072|262144|262144" "$(bbr_conntrack_max 464)|$(bbr_conntrack_max 967)|$(bbr_conntrack_max 1950)|$(bbr_conntrack_max 4096)|$(bbr_conntrack_max 8192)|$(bbr_conntrack_max 6000 262144)"
@@ -507,7 +507,29 @@ eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
 eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
 eq "bbr_bdp_buf 2MiB 余量跨过 8MiB 边界" $((16 << 20)) "$(bbr_bdp_buf 300 100 4096)"
 eq "bbr_bdp_buf 200M×165ms 在 1G 机上为 16MiB" $((16 << 20)) "$(bbr_bdp_buf 200 165 967)"
-eq "bbr_bdp_buf 受内存限制" $((8 << 20)) "$(bbr_bdp_buf 1000 180 464)"
+eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 464)"
+eq "整形后按真实字节和采样时长计算出站、TCP 重传" "  平均出站 80.00 Mbps，TCP 发送 200 段，重传 1 段（0.50%）" \
+  "$(printf '100 100000000000 100 2\n110 100100000000 300 3\n' | bbr_report)"
+(
+  bbr_save_orig() { :; }
+  bbr_default_devs() { :; }
+  cc_now() { echo bbr; }
+  sysctl() { echo 16777216; }
+  bbr_upload_mbps() { echo "$measured"; }
+  bbr_apply() { echo "$3" >"$TEST_TMP/bw"; }
+  bbr_cwnd_set() { echo "$2" >"$TEST_TMP/rate"; }
+  bbr_snapshot() { :; }
+  bbr_diff_show() { :; }
+  bbr_monitor() { :; }
+  measured=500
+  bbr_tune_apply auto 1024 100 0 "" 300 >/dev/null
+  eq "手填 300M 自动整形到 285M" 285 "$(<"$TEST_TMP/rate")"
+  bbr_tune_apply landing 1024 100 0 "" >/dev/null
+  eq "落地按测速 500M 整形到 475M" 475 "$(<"$TEST_TMP/rate")"
+  measured=""
+  bbr_tune_apply auto 1024 100 0 "" &>/dev/null
+  eq "测速失败只估算缓冲，不按估算值限速" 1000/0 "$(<"$TEST_TMP/bw")/$(<"$TEST_TMP/rate")"
+)
 eq "bbr_parse_bw 合法输入" "|200|200|200|200|100000|100000" "$(bbr_parse_bw "")|$(bbr_parse_bw " 200 ")|$(bbr_parse_bw "200M")|$(bbr_parse_bw "200mbps")|$(bbr_parse_bw "0200")|$(bbr_parse_bw "999999")|$(bbr_parse_bw "18446744073709551617")"
 for bad_bw in 0 000 -10 abc "2 00" 200MMbps 200G 12.5; do
   bbr_parse_bw "$bad_bw" >/dev/null && F "bbr_parse_bw 拒绝 $bad_bw" "应失败" || T "bbr_parse_bw 拒绝 $bad_bw"
@@ -561,6 +583,9 @@ eq "bbr_profile_name 兼容旧方案" "定制 500Mbps/160ms" "$(bbr_profile_name
   eq "BBR 恢复 mq 各叶子原类型" $'qdisc replace dev eth0 parent a1:a fq_codel\nqdisc replace dev eth0 parent a1:b pfifo_fast' "$(bbr_restore_orig)"
   printf 'net.core.default_qdisc = fq_codel\n' >"$BBR_ORIG"
   eq "BBR 兼容没有叶子记录的旧原值" $'qdisc replace dev eth0 parent a1:a fq_codel\nqdisc replace dev eth0 parent a1:b fq_codel' "$(bbr_restore_orig)"
+  tc_tree='qdisc htb 3: root'
+  warn() { :; }
+  eq "不替换第三方 HTB" "" "$(bbr_qdisc_apply fq)"
   tc_tree='qdisc fq 8001: root'
   eq "BBR 删除旧根后保留内核补回的 mq" $'qdisc del dev eth0 root\n'"$expected" "$(bbr_qdisc_apply fq)"
   tc_tree='qdisc fq_codel 0: root'
@@ -969,7 +994,7 @@ eq "被调用的 xx_yy 形式函数都有定义" "" "$undef"
 eq "bbr_rtt_summary 取最远点、算丢包" "109 11 9" "$(printf '%s\n' '北京 电信 94 1' '北京 联通 88 0' '北京 移动 61 1' '上海 电信 47 0' '上海 联通 63 1' '上海 移动 40 0' '广东 电信 100 0' '广东 联通 89 0' '广东 移动 109 0' | bbr_rtt_summary)"
 eq "bbr_rtt_summary 全不通" "0 100 0" "$(printf '%s\n' '北京 电信 - 3' '北京 联通 - 3' | bbr_rtt_summary)"
 out=$(bbr_conf auto 464 560 109)
-[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
+[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((16 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
 eq "bbr_profile_name auto" "自动 560Mbps/109ms" "$(bbr_profile_name "auto 560Mbps/109ms")"
 out=$(bbr_conf landing 1024 448 2)
 [[ $out == *"# profile: landing 448Mbps/2ms"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf landing 短延迟取 8MB 下限" || F "bbr_conf landing" "$out"

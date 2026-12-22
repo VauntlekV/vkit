@@ -37,7 +37,7 @@ vkit 沿用已有的文件名、服务名和配置标记，以兼容旧版部署
 
 | 功能 | 写入 | 撤销 |
 |---|---|---|
-| 16 BBR | `/etc/sysctl.d/91-server-harden-bbr.conf`；启用连接跟踪时另写 `/etc/modules-load.d/91-server-harden-conntrack.conf`；initcwnd 调优 `/usr/local/sbin/server-harden-initcwnd` + `server-harden-initcwnd.service`（Alpine：`/etc/local.d/server-harden-initcwnd.start`）。systemd-networkd 255+ 管理的 DHCPv4 默认路由另写 `/etc/systemd/network/<名称>.network.d/50-server-harden-initcwnd.conf`，由 networkd 下次启动时读取。原值备份在 `/root/.server-harden/bbr.orig`。BBRv3 另装 XanMod 内核和 `/etc/apt/sources.list.d/xanmod-server-harden.list`、`/etc/apt/keyrings/xanmod-server-harden.asc` | 菜单 16 →「恢复默认」「卸载 BBRv3 内核」 |
+| 16 BBR | `/etc/sysctl.d/91-server-harden-bbr.conf`；启用连接跟踪时另写 `/etc/modules-load.d/91-server-harden-conntrack.conf`；初始窗口与 HTB + fq 出站整形共用 `/usr/local/sbin/server-harden-initcwnd` + `server-harden-initcwnd.service`（Alpine：`/etc/local.d/server-harden-initcwnd.start`）。systemd-networkd 255+ 管理的 DHCPv4 默认路由另写 `/etc/systemd/network/<名称>.network.d/50-server-harden-initcwnd.conf`，由 networkd 下次启动时读取。原值备份在 `/root/.server-harden/bbr.orig`。BBRv3 另装 XanMod 内核和 `/etc/apt/sources.list.d/xanmod-server-harden.list`、`/etc/apt/keyrings/xanmod-server-harden.asc` | 菜单 16 →「恢复默认」「卸载 BBRv3 内核」 |
 | 17 IPv4 / IPv6 | IPv4 优先：`/etc/gai.conf` 里一段 `BEGIN server-harden IPv4-first`；禁用 IPv6：`/etc/sysctl.d/92-server-harden-ipv6.conf` | 菜单 17 →「恢复默认优先级」「启用 IPv6」 |
 | 18 EasyTier | `/usr/local/bin/easytier-core`、`easytier-cli`；`/etc/easytier/`；`easytier.service`（Alpine：`/etc/init.d/easytier`） | 菜单 18 →「卸载」 |
 | 19 3x-ui | `/usr/local/x-ui/`、`/etc/x-ui/`、`x-ui.service`；伪装站 / 订阅用的 nginx 配置 `server-harden-xui.conf`、`99-server-harden-xui-stream.conf` 和 `/etc/nginx/server-harden.d/`，停用 nginx 默认站点；Let's Encrypt 证书；访问日志 `/var/log/x-ui/` | 菜单 19 →「卸载」，数据库、证书、伪装站、防火墙端口逐项确认 |
@@ -52,3 +52,10 @@ vkit 沿用已有的文件名、服务名和配置标记，以兼容旧版部署
 | 28 日志大小上限 | `/etc/systemd/journald.conf.d/90-server-harden.conf` | 菜单 28 →「恢复系统默认」 |
 
 没有「一键全部还原」：远程服务器上一次性撤销 SSH、防火墙等改动，很容易把自己关在外面。请按上表逐项撤销，SSH 放最后。
+
+
+### 菜单 16 的出站整形
+
+自动调优、BBRv3 自动调优和落地机调优按输入带宽的 95% 整形，作用于每张默认出口网卡的全部流量。回车使用 Cloudflare 上传测速值，单条线路测速可能低估端口带宽，已知套餐速率时建议直接填写。测速失败只估算缓冲，不设置限速。整形期间 HTB 替代 mq 根队列，恢复默认时按备份恢复各队列类型。已有其他整形规则时跳过。
+
+调优后采样 10 秒，显示出口网卡合计速率、全机 TCP 重传比例、根队列累计丢包和当前积压。空闲时样本有限，重传比例不代表线路丢包率。

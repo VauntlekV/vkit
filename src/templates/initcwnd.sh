@@ -39,4 +39,35 @@ for f in 4 6; do
     fi
   done
 done
-exit 0
+# 整形只接管普通队列。1616: 是 vkit 的 HTB 根，服务重复启动时保留现有队列。
+rate=@@RATE@@
+shape() {
+  tree=$(tc qdisc show dev "$1") || return 1
+  root=$(printf '%s\n' "$tree" | awk '$4=="root"{print $2, $3}')
+  case "$root" in
+    "htb 1616:") echo "$1 保留已有 HTB"; return 0 ;;
+    "mq "*) if printf '%s\n' "$tree" | awk '$4=="parent" && $2 !~ /^(fq|fq_codel|pfifo_fast|ingress|clsact)$/ {bad=1} END{exit !bad}'; then
+      echo "$1 保留自定义多队列，跳过整形"; return 0
+    fi ;;
+    "fq "*|"fq_codel "*|"pfifo_fast "*) ;;
+    *) echo "$1 保留原队列，跳过整形"; return 0 ;;
+  esac
+  burst=$((rate * 250))
+  [ "$burst" -ge 65536 ] || burst=65536
+  tc qdisc replace dev "$1" root handle 1616: htb default 1 || return 1
+  if tc class add dev "$1" parent 1616: classid 1616:1 htb rate "${rate}mbit" burst "$burst" cburst "$burst" quantum 1514 &&
+     tc qdisc add dev "$1" parent 1616:1 fq; then
+    echo "$1 出站 HTB + fq ${rate} Mbps"
+  else
+    tc qdisc del dev "$1" root
+    return 1
+  fi
+}
+rc=0
+if [ "$W" -gt 0 ] && [ "$rate" -gt 0 ]; then
+  devs=$({ ip -4 route show default; ip -6 route show default; } | awk '{for(i=1;i<NF;i++) if($i=="dev" && !seen[$(i+1)]++) print $(i+1)}')
+  for dev in $devs; do
+    shape "$dev" || rc=1
+  done
+fi
+exit "$rc"

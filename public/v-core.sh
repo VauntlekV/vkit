@@ -19,8 +19,8 @@
 #   bash <(curl -fsSL <脚本地址>) --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 #
 # 设计要点：
-#   - SSH 修改全部写入 /etc/ssh/sshd_config.d/00-server-harden.conf。sshd 对同一选项
-#     "首次出现生效"，00- 前缀保证优先于云镜像的 50-cloud-init.conf 等。
+#   - SSH 修改全部写入 /etc/ssh/sshd_config.d/00-00-server-harden.conf。sshd 对同一选项
+#     "首次出现生效"，排在 00-ppflight-cloud.conf、50-cloud-init.conf 之前。
 #   - 每次 SSH 变更前打包备份；sshd -t 校验失败立即还原。
 #   - 改端口 / 关密码等高风险操作重启 sshd 后挂一个 systemd 定时回滚，
 #     必须在新终端测试登录成功后回来确认，否则到时自动回滚（断线也会回滚）。
@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.14"
+readonly SCRIPT_VERSION="1.19.15"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -50,7 +50,7 @@ readonly RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBtR9/lKw1Acgbd7lwjQ71
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
-readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
+readonly SSHD_DROPIN=$SSHD_DIR/00-00-server-harden.conf
 readonly STATE_DIR=/root/.server-harden
 readonly BACKUP_DIR=$STATE_DIR/backups
 readonly SCRIPT_CACHE=$STATE_DIR/v-core.sh
@@ -609,7 +609,19 @@ restart_ssh_cmd() {
   else echo "service ssh restart"; fi
 }
 
-txn_begin() { [[ -n $TXN_BACKUP ]] || TXN_BACKUP=$(snapshot); }
+txn_begin() {
+  local old=$SSHD_DIR/00-server-harden.conf
+  TXN_BACKUP=$(snapshot) || return 1
+  TXN_MIGRATED=0
+  if [[ -f $old ]]; then
+    if [[ -e $SSHD_DROPIN ]]; then
+      err "新旧 SSH 配置同时存在，请先检查 $old 和 $SSHD_DROPIN"
+      return 1
+    fi
+    mv "$old" "$SSHD_DROPIN" || return 1
+    TXN_MIGRATED=1
+  fi
+}
 
 txn_abort() {
   [[ -n $TXN_BACKUP ]] && restore_files "$TXN_BACKUP"
@@ -632,6 +644,8 @@ handle_ssh_socket() {
 txn_apply() {
   local need_confirm=${1:-1} backup=$TXN_BACKUP errf
   TXN_BACKUP=""
+  # 提升旧文件优先级可能让之前被覆盖的认证限制生效，也需要验证新连接。
+  ((${TXN_MIGRATED:-0})) && need_confirm=1
   errf=$(mktemp)
   if ! "$(sshd_bin)" -t 2>"$errf"; then
     err "sshd 配置校验失败："; sed 's/^/    /' "$errf" >&2; rm -f "$errf"
@@ -834,7 +848,7 @@ change_ssh_port() {
   done
   [[ " $cur " == *" $new "* && $cur != *" "* ]] && { info "端口未变化"; return; }
 
-  txn_begin
+  txn_begin || return 1
   comment_foreign_ports
   set_opt Port "$new"
   fw_allow_port "$new"
@@ -927,7 +941,7 @@ add_pubkeys() {
   esac
   info "新增 $n 个，共 $(key_count) 个公钥"
   [[ $(sshd_get pubkeyauthentication) == yes ]] || {
-    txn_begin; set_opt PubkeyAuthentication yes; txn_apply 0; }
+    txn_begin || return 1; set_opt PubkeyAuthentication yes; txn_apply 0; }
   ((n > 0))
 }
 
@@ -972,6 +986,11 @@ stage_disable_password() {
   set_opt KbdInteractiveAuthentication no
   set_opt PermitEmptyPasswords no
   set_opt PermitRootLogin prohibit-password
+  if [[ $(sshd_get passwordauthentication) != no || $(sshd_get kbdinteractiveauthentication) != no ]]; then
+    err "关闭密码登录未生效，请检查 $SSHD_DIR 中优先加载的配置"
+    txn_abort
+    return 1
+  fi
 }
 
 disable_password_login() {
@@ -985,8 +1004,8 @@ disable_password_login() {
     (($(key_count) > 0)) || return 1
   fi
   info "root 当前有 $(key_count) 个公钥"
-  txn_begin
-  stage_disable_password
+  txn_begin || return 1
+  stage_disable_password || return 1
   txn_apply 1
 }
 
@@ -994,7 +1013,7 @@ enable_password_login() {
   title "重新开启密码登录"
   warn "请确保 root 密码足够强"
   confirm "确定开启 root 密码登录？" N || return
-  txn_begin
+  txn_begin || return 1
   set_opt PasswordAuthentication yes
   set_opt KbdInteractiveAuthentication no
   set_opt PermitRootLogin yes
@@ -1043,7 +1062,7 @@ ssh_hardening() {
         可在客户端用 IdentitiesOnly=yes + IdentityFile 指定
 EOF
   confirm "应用？" Y || return
-  txn_begin
+  txn_begin || return 1
   stage_ssh_hardening
   txn_apply 1
 }
@@ -3804,7 +3823,7 @@ notify_sshrc_set() {
   [[ -s $SSHRC ]] || rm -f "$SSHRC"
   # ExposeAuthInfo 让 sshrc 拿到所用公钥（SSH_USER_AUTH）
   if [[ ${1:-0} == 1 && $(sshd_get exposeauthinfo) != yes ]]; then
-    txn_begin; set_opt ExposeAuthInfo yes; txn_apply 0
+    txn_begin || return 1; set_opt ExposeAuthInfo yes; txn_apply 0
   fi
 }
 
@@ -9796,12 +9815,12 @@ wizard() {
   confirm "应用 SSH 加固参数？" Y && do_hard=1
 
   if [[ -n $new || $do_pwd == 1 || $do_hard == 1 ]]; then
-    txn_begin
+    txn_begin || return 1
     if [[ -n $new ]]; then
       comment_foreign_ports; set_opt Port "$new"; fw_allow_port "$new"
       warn "安全组记得放行 TCP $new"
     fi
-    ((do_pwd)) && stage_disable_password
+    if ((do_pwd)); then stage_disable_password || return 1; fi
     ((do_hard)) && stage_ssh_hardening
     if ! txn_apply 1; then
       err "SSH 修改未保留，向导终止"; return 1
@@ -10206,8 +10225,8 @@ if [ -s \$S/authorized_keys ]; then
   cp \$S/authorized_keys \$T/root/.ssh/authorized_keys && chmod 600 \$T/root/.ssh/authorized_keys
 fi
 mkdir -p \$T/etc/ssh/sshd_config.d
-cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
-chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
+cp \$S/sshd.conf \$T$SSHD_DROPIN
+chmod 644 \$T$SSHD_DROPIN
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
 mkdir -p \$T$STATE_DIR && chmod 700 \$T$STATE_DIR && echo $RI_TZ >\$T$TZ_MARK
 # 新系统直接可用快捷命令 v（pkgsel 已装 curl）

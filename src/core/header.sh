@@ -19,8 +19,8 @@
 #   bash <(curl -fsSL <脚本地址>) --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 #
 # 设计要点：
-#   - SSH 修改全部写入 /etc/ssh/sshd_config.d/00-server-harden.conf。sshd 对同一选项
-#     "首次出现生效"，00- 前缀保证优先于云镜像的 50-cloud-init.conf 等。
+#   - SSH 修改全部写入 /etc/ssh/sshd_config.d/00-00-server-harden.conf。sshd 对同一选项
+#     "首次出现生效"，排在 00-ppflight-cloud.conf、50-cloud-init.conf 之前。
 #   - 每次 SSH 变更前打包备份；sshd -t 校验失败立即还原。
 #   - 改端口 / 关密码等高风险操作重启 sshd 后挂一个 systemd 定时回滚，
 #     必须在新终端测试登录成功后回来确认，否则到时自动回滚（断线也会回滚）。
@@ -50,7 +50,7 @@ readonly RELEASE_KEY='@@RELEASE_KEY@@'
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
-readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
+readonly SSHD_DROPIN=$SSHD_DIR/00-00-server-harden.conf
 readonly STATE_DIR=/root/.server-harden
 readonly BACKUP_DIR=$STATE_DIR/backups
 readonly SCRIPT_CACHE=$STATE_DIR/v-core.sh

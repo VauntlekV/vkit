@@ -33,12 +33,12 @@ wizard() {
   confirm "应用 SSH 加固参数？" Y && do_hard=1
 
   if [[ -n $new || $do_pwd == 1 || $do_hard == 1 ]]; then
-    txn_begin
+    txn_begin || return 1
     if [[ -n $new ]]; then
       comment_foreign_ports; set_opt Port "$new"; fw_allow_port "$new"
       warn "安全组记得放行 TCP $new"
     fi
-    ((do_pwd)) && stage_disable_password
+    if ((do_pwd)); then stage_disable_password || return 1; fi
     ((do_hard)) && stage_ssh_hardening
     if ! txn_apply 1; then
       err "SSH 修改未保留，向导终止"; return 1

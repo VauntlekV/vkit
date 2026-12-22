@@ -18,7 +18,7 @@ change_ssh_port() {
   done
   [[ " $cur " == *" $new "* && $cur != *" "* ]] && { info "端口未变化"; return; }
 
-  txn_begin
+  txn_begin || return 1
   comment_foreign_ports
   set_opt Port "$new"
   fw_allow_port "$new"
@@ -111,7 +111,7 @@ add_pubkeys() {
   esac
   info "新增 $n 个，共 $(key_count) 个公钥"
   [[ $(sshd_get pubkeyauthentication) == yes ]] || {
-    txn_begin; set_opt PubkeyAuthentication yes; txn_apply 0; }
+    txn_begin || return 1; set_opt PubkeyAuthentication yes; txn_apply 0; }
   ((n > 0))
 }
 
@@ -156,6 +156,11 @@ stage_disable_password() {
   set_opt KbdInteractiveAuthentication no
   set_opt PermitEmptyPasswords no
   set_opt PermitRootLogin prohibit-password
+  if [[ $(sshd_get passwordauthentication) != no || $(sshd_get kbdinteractiveauthentication) != no ]]; then
+    err "关闭密码登录未生效，请检查 $SSHD_DIR 中优先加载的配置"
+    txn_abort
+    return 1
+  fi
 }
 
 disable_password_login() {
@@ -169,8 +174,8 @@ disable_password_login() {
     (($(key_count) > 0)) || return 1
   fi
   info "root 当前有 $(key_count) 个公钥"
-  txn_begin
-  stage_disable_password
+  txn_begin || return 1
+  stage_disable_password || return 1
   txn_apply 1
 }
 
@@ -178,7 +183,7 @@ enable_password_login() {
   title "重新开启密码登录"
   warn "请确保 root 密码足够强"
   confirm "确定开启 root 密码登录？" N || return
-  txn_begin
+  txn_begin || return 1
   set_opt PasswordAuthentication yes
   set_opt KbdInteractiveAuthentication no
   set_opt PermitRootLogin yes
@@ -227,7 +232,7 @@ ssh_hardening() {
         可在客户端用 IdentitiesOnly=yes + IdentityFile 指定
 EOF
   confirm "应用？" Y || return
-  txn_begin
+  txn_begin || return 1
   stage_ssh_hardening
   txn_apply 1
 }

@@ -375,8 +375,8 @@ if [ -s \$S/authorized_keys ]; then
   cp \$S/authorized_keys \$T/root/.ssh/authorized_keys && chmod 600 \$T/root/.ssh/authorized_keys
 fi
 mkdir -p \$T/etc/ssh/sshd_config.d
-cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
-chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
+cp \$S/sshd.conf \$T$SSHD_DROPIN
+chmod 644 \$T$SSHD_DROPIN
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
 mkdir -p \$T$STATE_DIR && chmod 700 \$T$STATE_DIR && echo $RI_TZ >\$T$TZ_MARK
 # 新系统直接可用快捷命令 v（pkgsel 已装 curl）

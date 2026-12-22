@@ -1347,6 +1347,20 @@ eq "login_push：同一条最多合并 6 小时" \
   "$(login_sim "0 0 1 0" "3000 0 1 0" "21601 0 1 0")"
 
 # ---------- sshd_config 的 Include
+(
+  mkdir -p "$SSHD_DIR"
+  snapshot() { echo "$TEST_TMP/backup"; }
+  old=$SSHD_DIR/00-server-harden.conf
+  provider=$SSHD_DIR/00-ppflight-cloud.conf
+  printf 'PasswordAuthentication yes\n' >"$provider"
+  printf 'Port 2222\nPasswordAuthentication no\n' >"$old"
+  txn_begin
+  eq "SSH 旧配置优先于商家，保留原端口且不重复" $'Port 2222\nPasswordAuthentication no\nPasswordAuthentication yes' "$(LC_ALL=C cat "$SSHD_DIR"/*.conf)"
+  eq "SSH 迁移后再次修改不重复迁移" "1/0" "$TXN_MIGRATED/$(txn_begin; echo "$TXN_MIGRATED")"
+  touch "$old"
+  if txn_begin &>/dev/null; then F "SSH 不覆盖并存的新旧配置" "应拒绝"; else T "SSH 不覆盖并存的新旧配置"; fi
+  rm -f "$old" "$provider" "$SSHD_DROPIN"
+)
 inc_case() { printf "$1" >"$SSHD_CONFIG"; ensure_include >/dev/null 2>&1; cat "$SSHD_CONFIG"; echo .; }
 eq "ensure_include：镜像把密码选项写在 Include 前，Include 移到顶部且不重复" \
   $'Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication yes\n# x\nPort 22\n.' \

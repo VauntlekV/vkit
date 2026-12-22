@@ -18,7 +18,7 @@ vkit 沿用已有的文件名、服务名和配置标记，以兼容旧版部署
 
 | 功能 | 写入 | 撤销 |
 |---|---|---|
-| 1 / 4 / 5 / 6 SSH 端口、密码登录、加固 | `/etc/ssh/sshd_config.d/00-server-harden.conf`；把其它配置里的 `Port` 行注释掉（标 `# server-harden:`）；`sshd_config` 顶部确保有 `Include`；Ubuntu 的 socket 激活另写 `/etc/systemd/system/ssh.socket.d/addresses.conf`、`ssh.service.d/00-socket.conf` | 改之前自动打包备份到 `/root/.server-harden/backups/`，菜单 23 或 `v --rollback` 还原。高风险改动不确认就自动回滚 |
+| 1 / 4 / 5 / 6 SSH 端口、密码登录、加固 | `/etc/ssh/sshd_config.d/00-00-server-harden.conf`（修改 SSH 时自动迁移旧版 `00-server-harden.conf`）；把其它配置里的 `Port` 行注释掉（标 `# server-harden:`）；`sshd_config` 顶部确保有 `Include`；Ubuntu 的 socket 激活另写 `/etc/systemd/system/ssh.socket.d/addresses.conf`、`ssh.service.d/00-socket.conf` | 改之前自动打包备份到 `/root/.server-harden/backups/`，菜单 23 或 `v --rollback` 还原。高风险改动不确认就自动回滚 |
 | 2 / 3 公钥 | 追加到 `/root/.ssh/authorized_keys` | 菜单 3 删除 |
 | 7 root 密码 | `/etc/shadow` | 再改一次 |
 

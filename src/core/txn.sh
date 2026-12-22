@@ -34,7 +34,19 @@ restart_ssh_cmd() {
   else echo "service ssh restart"; fi
 }
 
-txn_begin() { [[ -n $TXN_BACKUP ]] || TXN_BACKUP=$(snapshot); }
+txn_begin() {
+  local old=$SSHD_DIR/00-server-harden.conf
+  TXN_BACKUP=$(snapshot) || return 1
+  TXN_MIGRATED=0
+  if [[ -f $old ]]; then
+    if [[ -e $SSHD_DROPIN ]]; then
+      err "新旧 SSH 配置同时存在，请先检查 $old 和 $SSHD_DROPIN"
+      return 1
+    fi
+    mv "$old" "$SSHD_DROPIN" || return 1
+    TXN_MIGRATED=1
+  fi
+}
 
 txn_abort() {
   [[ -n $TXN_BACKUP ]] && restore_files "$TXN_BACKUP"
@@ -57,6 +69,8 @@ handle_ssh_socket() {
 txn_apply() {
   local need_confirm=${1:-1} backup=$TXN_BACKUP errf
   TXN_BACKUP=""
+  # 提升旧文件优先级可能让之前被覆盖的认证限制生效，也需要验证新连接。
+  ((${TXN_MIGRATED:-0})) && need_confirm=1
   errf=$(mktemp)
   if ! "$(sshd_bin)" -t 2>"$errf"; then
     err "sshd 配置校验失败："; sed 's/^/    /' "$errf" >&2; rm -f "$errf"

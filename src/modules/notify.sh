@@ -212,7 +212,7 @@ notify_sshrc_set() {
   [[ -s $SSHRC ]] || rm -f "$SSHRC"
   # ExposeAuthInfo 让 sshrc 拿到所用公钥（SSH_USER_AUTH）
   if [[ ${1:-0} == 1 && $(sshd_get exposeauthinfo) != yes ]]; then
-    txn_begin; set_opt ExposeAuthInfo yes; txn_apply 0
+    txn_begin || return 1; set_opt ExposeAuthInfo yes; txn_apply 0
   fi
 }
 

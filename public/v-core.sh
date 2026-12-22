@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.13"
+readonly SCRIPT_VERSION="1.19.14"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -4176,7 +4176,7 @@ notify_menu() {
 # 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
 # 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
 # 缓冲区上限按内存定（偏向多并发稳健，留出内核保留内存余量：512M 机实测约 464M、1G 约 967M、2G 约 1950M）：
-#   <600M 8MB，<1800M 16MB，<3800M 32MB，≥3800M 64MB
+#   <450M 8MB，<900M 16MB，<1800M 32MB，≥1800M 64MB
 #   同时按总内存 12%/16%/20% 设置 tcp_mem，避免小内存机默认 tcp_mem 过小在多并发高 BDP 下压扁发送缓冲。
 # rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
 readonly BBR_ORIG=$STATE_DIR/bbr.orig
@@ -4252,17 +4252,29 @@ bbr_qdisc_dev() {  # 网卡 目标类型 [restore]
   local -A orig_leaf=()
   tree=$(bbr_qdisc_tree "$dev") || return 1
   read -r root handle <<<"$tree"
-  if [[ -n $root && $root != mq && $handle != 0: ]]; then
+  case "$root $handle" in
+    "htb 1616:")
+      if ! grep -q '^rate=[1-9]' "$CWND_SCRIPT" 2>/dev/null || ! tc class show dev "$dev" | grep '^class htb 1616:1 ' >/dev/null; then
+        warn "$dev 保留已有 HTB"; return 0
+      fi ;;
+    "fq "*|"fq_codel "*|"pfifo_fast "*|"mq "*) ;;
+    *) warn "$dev 保留现有队列 $root"; return 0 ;;
+  esac
+  if [[ $root == mq ]] && awk 'NR > 1 && $1 !~ /^(fq|fq_codel|pfifo_fast)$/ {bad=1} END {exit !bad}' <<<"$tree"; then
+    warn "$dev 保留自定义多队列"; return 0
+  fi
+  if [[ $root != mq && $handle != 0: ]]; then
     # 旧版曾覆盖多队列根。删掉显式根后，内核可能会自动补回 mq。
     tc qdisc del dev "$dev" root 2>/dev/null || return 1
     tree=$(bbr_qdisc_tree "$dev") || return 1
     read -r root handle <<<"$tree"
   fi
-  if [[ $root != mq ]]; then
+  # 部分虚拟网卡删除 HTB 后不会自动恢复原来的 mq。
+  if [[ $root != mq ]] && ! grep -qF "# qdisc: $dev " "$BBR_ORIG" 2>/dev/null; then
     tc qdisc replace dev "$dev" root "$q" 2>/dev/null
     return
   fi
-  if [[ $handle == 0: ]]; then
+  if [[ $root != mq || $handle == 0: ]]; then
     tc qdisc replace dev "$dev" root handle 1: mq 2>/dev/null || return 1
     tree=$(bbr_qdisc_tree "$dev") || return 1
   fi
@@ -4285,7 +4297,7 @@ bbr_qdisc_apply() {
   local q=${1:-} dev
   [[ -n $q ]] && command -v tc >/dev/null || return 0
   while read -r dev; do
-    bbr_qdisc_dev "$dev" "$q" "${2:-}" || true
+    bbr_qdisc_dev "$dev" "$q" "${2:-}" || warn "$dev 队列切换失败"
   done < <(bbr_default_devs)
 }
 
@@ -4301,7 +4313,7 @@ bbr_profile_name() {
 # 单连接缓冲区上限（字节）：bbr_buf_cap 内存MB
 bbr_buf_cap() {
   local mem=$1 mb
-  if ((mem < 600)); then mb=8; elif ((mem < 1800)); then mb=16; elif ((mem < 3800)); then mb=32; else mb=64; fi
+  if ((mem < 450)); then mb=8; elif ((mem < 900)); then mb=16; elif ((mem < 1800)); then mb=32; else mb=64; fi
   echo $((mb << 20))
 }
 
@@ -4483,6 +4495,12 @@ bbr_show() {
   info "内核 $(uname -r)$(bbr_is_xanmod && echo "（BBRv3）")，内存 $(mem_mb) MB"
   info "当前 $(cc_now) + $(bbr_qdisc_now)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
+  if command -v tc >/dev/null; then
+    local dev
+    while read -r dev; do
+      tc class show dev "$dev" | awk -v d="$dev" '$2=="htb" && $3=="1616:1" {for(i=1;i<NF;i++) if($i=="rate") print "  " d " HTB " $(i+1)}'
+    done < <(bbr_default_devs)
+  fi
   info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
 }
 
@@ -4654,7 +4672,9 @@ bbr_upload_mbps() {
     rc=$?
     read -r code pre tot sz <<<"$out"
     m=$(bbr_upload_calc "${pre:-0}" "${tot:-0}" "${sz:-0}")
-    [[ -n $m ]] && ((m > best)) && best=$m
+    if [[ $rc == 0 && $code == 200 || $rc == 28 && $code == 000 ]]; then
+      [[ -n $m ]] && ((m > best)) && best=$m
+    fi
     # 正常完成（200），或慢速线路正常跑满 6 秒（≤25MB 且非 100 卡死）无需重试
     if ((rc == 0)) && [[ ${code:-} == 200 ]]; then break; fi
     if ((rc == 28)) && [[ ${code:-} != 100 && ${sz:-0} -gt 0 && ${sz:-0} -le 25000000 ]]; then break; fi
@@ -4738,7 +4758,7 @@ bbr_parse_bw() {
 bbr_ask_bw() {
   local raw val
   while true; do
-    read -rp " 带宽上限 Mbps（回车测速）: " raw || return 1
+    read -rp " 出站带宽 Mbps（回车测速，按 95% 整形）: " raw || return 1
     if val=$(bbr_parse_bw "$raw"); then
       printf -v "$1" '%s' "$val"
       return 0
@@ -4778,12 +4798,58 @@ bbr_auto() {  # bbr_auto v1|v3
   bbr_tune_apply auto "$mem" "$rtt" "$loss" "$before" "$bw"
 }
 
+# TCP 计数是全机的，出站字节按默认出口网卡累计，包含 UDP。
+bbr_sample() {
+  awk -v devs="$*" '
+    BEGIN {n=split(devs,d); for(i=1;i<=n;i++) use[d[i] ":"]=1}
+    FILENAME == "/proc/net/dev" && $1 in use {bytes+=$10}
+    FILENAME == "/proc/uptime" {t=$1}
+    $1=="Tcp:" && $2=="RtoAlgorithm" {for(i=2;i<=NF;i++) col[$i]=i; next}
+    $1=="Tcp:" {printf "%s %.0f %s %s\n", t, bytes, $(col["OutSegs"]), $(col["RetransSegs"]); exit}
+  ' /proc/net/dev /proc/uptime /proc/net/snmp
+}
+
+bbr_report() {
+  awk 'NR==1 {t=$1; b=$2; o=$3; r=$4; next}
+    {o=$3-o; r=$4-r
+     printf "  平均出站 %.2f Mbps，TCP 发送 %d 段，重传 %d 段", ($2-b)*8/1000000/($1-t), o, r
+     if (o>0) printf "（%.2f%%）", 100*r/o
+     print ""}'
+}
+
+bbr_monitor() {
+  local dev first
+  local -a devs
+  mapfile -t devs < <(bbr_default_devs)
+  ((${#devs[@]})) || return 1
+  info "采样实际流量 10 秒..."
+  first=$(bbr_sample "${devs[@]}")
+  sleep 10
+  { echo "$first"; bbr_sample "${devs[@]}"; } | bbr_report
+  command -v tc >/dev/null || return 0
+  for dev in "${devs[@]}"; do
+    tc -s qdisc show dev "$dev" | awk -v d="$dev" '
+      /^qdisc/ {root=($4=="root")}
+      root && /dropped/ {drop=$7; sub(/,$/,"",drop)}
+      root && /backlog/ {print "  " d " 队列累计丢包 " drop "，当前积压 " $2 " " $3; exit}'
+  done
+}
+
 # 应用调优（未指定带宽时自动测速）：bbr_tune_apply 方案 内存MB 延迟ms 丢包% 调优前快照 [带宽Mbps]
 bbr_tune_apply() {
-  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw=${6:-} cur_wmem
+  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw=${6:-} cur_wmem rate=0
   if [[ -z $bw ]]; then
     # 全新机器若仍是 cubic 或默认小缓冲，先保存原值再临时开 BBR + 16MB 写缓冲测速，避免旧参数压低带宽
     bbr_save_orig
+    # 重测前撤掉上一次的 HTB，避免每次都在旧限速上再打九五折。
+    local dev
+    if command -v tc >/dev/null; then
+      while read -r dev; do
+        if [[ $(bbr_qdisc_tree "$dev") == "htb 1616:" ]]; then
+          bbr_qdisc_dev "$dev" fq || { err "$dev 无法解除旧限速"; return 1; }
+        fi
+      done < <(bbr_default_devs)
+    fi
     cur_wmem=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
     if [[ $(cc_now) != bbr ]] || ((cur_wmem < (16 << 20))); then
       modprobe tcp_bbr &>/dev/null
@@ -4793,16 +4859,19 @@ bbr_tune_apply() {
     fi
     info "测上传带宽..."
     bw=$(bbr_upload_mbps)
-    if [[ -z $bw ]]; then
-      warn "测速失败，按 1000Mbps 算"; bw=1000
-    fi
   fi
-  ((bw > 100000)) && bw=100000
+  if [[ -n $bw ]]; then
+    ((bw > 100000)) && bw=100000
+    rate=$(((bw * 95 + 50) / 100))
+  else
+    warn "测速失败，仅按 1000Mbps 计算缓冲，跳过整形"; bw=1000
+  fi
   info "带宽 ${bw}Mbps，延迟 ${rtt}ms → 缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB"
   bbr_apply "$p" "$mem" "$bw" "$rtt" || { bbr_restore_orig; return 1; }
   info "丢包 ${loss}% → 初始窗口 $(bbr_cwnd_pick "$loss")"
-  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始窗口没设上，不影响 BBR"
+  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" "$rate" || warn "初始窗口或整形未完全生效"
   bbr_diff_show "$before" "$(bbr_snapshot)"
+  bbr_monitor
   return 0
 }
 
@@ -4885,14 +4954,45 @@ for f in 4 6; do
     fi
   done
 done
-exit 0
+# 整形只接管普通队列。1616: 是 vkit 的 HTB 根，服务重复启动时保留现有队列。
+rate=@@RATE@@
+shape() {
+  tree=$(tc qdisc show dev "$1") || return 1
+  root=$(printf '%s\n' "$tree" | awk '$4=="root"{print $2, $3}')
+  case "$root" in
+    "htb 1616:") echo "$1 保留已有 HTB"; return 0 ;;
+    "mq "*) if printf '%s\n' "$tree" | awk '$4=="parent" && $2 !~ /^(fq|fq_codel|pfifo_fast|ingress|clsact)$/ {bad=1} END{exit !bad}'; then
+      echo "$1 保留自定义多队列，跳过整形"; return 0
+    fi ;;
+    "fq "*|"fq_codel "*|"pfifo_fast "*) ;;
+    *) echo "$1 保留原队列，跳过整形"; return 0 ;;
+  esac
+  burst=$((rate * 250))
+  [ "$burst" -ge 65536 ] || burst=65536
+  tc qdisc replace dev "$1" root handle 1616: htb default 1 || return 1
+  if tc class add dev "$1" parent 1616: classid 1616:1 htb rate "${rate}mbit" burst "$burst" cburst "$burst" quantum 1514 &&
+     tc qdisc add dev "$1" parent 1616:1 fq; then
+    echo "$1 出站 HTB + fq ${rate} Mbps"
+  else
+    tc qdisc del dev "$1" root
+    return 1
+  fi
+}
+rc=0
+if [ "$W" -gt 0 ] && [ "$rate" -gt 0 ]; then
+  devs=$({ ip -4 route show default; ip -6 route show default; } | awk '{for(i=1;i<NF;i++) if($i=="dev" && !seen[$(i+1)]++) print $(i+1)}')
+  for dev in $devs; do
+    shape "$dev" || rc=1
+  done
+fi
+exit "$rc"
 __TPL__
 }
 tpl_initcwnd_service() {
   cat <<'__TPL__'
 # 由 vkit 生成
 [Unit]
-Description=Set initcwnd / initrwnd on default routes (vkit)
+Description=Set HTB and initcwnd / initrwnd on default routes (vkit)
 After=network-online.target systemd-networkd.service
 Wants=network-online.target
 PartOf=systemd-networkd.service
@@ -4963,25 +5063,24 @@ bbr_cwnd_dropins() {  # 窗口（0 清理）
 }
 
 bbr_cwnd_set() {  # 窗口
-  local n=$1 before after
+  local n=$1 rate=${2:-0} before after
+  if ((rate)) && ! command -v tc >/dev/null; then warn "未安装 tc，跳过整形"; rate=0; fi
   before=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
-  tpl_write "$CWND_SCRIPT" tpl_render initcwnd_sh WIN="$n" || return 1
+  tpl_write "$CWND_SCRIPT" tpl_render initcwnd_sh WIN="$n" RATE="$rate" || return 1
   chmod 755 "$CWND_SCRIPT"
-  "$CWND_SCRIPT" "$n" 2>&1 | sed 's/^/    /'
+  "$CWND_SCRIPT" "$n" || warn "出站整形失败"
   after=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
   ((after == before)) || warn "默认路由数量变了（$before → $after），请检查 ip route"
-  # 能改的默认路由都要设上（RA / nhid 路由由内核管理，脚本跳过）：一条都没设上就撤销，部分成功时提示
+  # RA / nhid 路由不能改窗口，仍需保留整形服务。
   local total set
   total=$({ ip -4 route show default; [[ -e $DV6_CONF ]] || ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
   set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -cE "initcwnd $n( |$)")
-  if ((total == 0)); then
-    err "默认路由由 RA 管理，无法设置"; bbr_cwnd_off quiet; return 1
-  fi
   if ((set == 0)); then
-    err "设置失败（容器常见），已撤销"
-    bbr_cwnd_off quiet; return 1
+    warn "未能设置初始窗口"
+    bbr_cwnd_dropins 0
+    ((rate)) || { bbr_cwnd_off quiet; return 1; }
   fi
-  ((set < total)) && warn "只设置成功 $set / $total 条路由"
+  ((set > 0 && set < total)) && warn "只设置成功 $set / $total 条路由"
   { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -qE ' proto ra | nhid ' &&
     info "IPv6 路由由 RA 管理，已跳过"
   [[ -e $DV6_CONF ]] && info "IPv6 路由由 DynamicV6 管理，已跳过"
@@ -4989,7 +5088,7 @@ bbr_cwnd_set() {  # 窗口
     tpl_write "$CWND_UNIT_FILE" bbr_cwnd_unit || return 1
     svc_daemon_reload
     systemctl reenable "$CWND_UNIT" &>/dev/null || svc_enable "$CWND_UNIT"
-    svc_restart "$CWND_UNIT" &>/dev/null || true
+    svc_restart "$CWND_UNIT" &>/dev/null || warn "开机服务启动失败"
   else
     mkdir -p "${CWND_LOCALD%/*}"
     printf '#!/bin/sh
@@ -4999,6 +5098,7 @@ bbr_cwnd_set() {  # 窗口
     chmod 755 "$CWND_LOCALD"
     svc_enable local default
   fi
+  ((set)) || return 1
   bbr_cwnd_dropins "$n"
   ok "初始窗口已设为 $n"
 }

@@ -110,12 +110,10 @@ has_systemd() { [[ -d /run/systemd/system ]]; }
 
 # ---------- 系统时区 ----------
 # 日志、定时任务（自动更新、每日摘要、规则库更新）、推送里的时间都按系统时区，不再单独设时区。
-# 首次运行时问一次（回车 = 新加坡），答过记在 $TZ_MARK，以后不再询问、也不再改动；
-# 之后要换时区用 timedatectl set-timezone，想重新选就删掉 $TZ_MARK
-readonly TZ_DEFAULT=Asia/Singapore
+# 首次运行时问一次，之后可从主菜单重新设置。
 readonly TZ_MARK=$STATE_DIR/timezone
 # 常用时区：「名称|时区」，第一项是默认值
-readonly TZ_CHOICES=("新加坡|Asia/Singapore" "北京时间|Asia/Shanghai" "香港|Asia/Hong_Kong" "东京|Asia/Tokyo"
+readonly TZ_CHOICES=("上海|Asia/Shanghai" "新加坡|Asia/Singapore" "香港|Asia/Hong_Kong" "东京|Asia/Tokyo"
   "洛杉矶|America/Los_Angeles" "纽约|America/New_York" "法兰克福|Europe/Berlin" "UTC|UTC")
 tz_current() {
   local t
@@ -152,19 +150,24 @@ tz_set() {
 # 首次运行时选系统时区。已选过直接返回；非交互运行（stdin 不是终端）不问，下次交互运行再问
 tz_ensure() {
   [[ -f $TZ_MARK ]] && return 0
-  local cur c tz i keep=$((${#TZ_CHOICES[@]} + 1))
+  local cur
   cur=$(tz_current)
   # 旧版已经设好新加坡的机器：直接记下，不再打扰
-  if [[ $cur == "$TZ_DEFAULT" ]] && tz_legacy; then echo "$cur" >"$TZ_MARK"; return 0; fi
+  if [[ $cur == Asia/Singapore ]] && tz_legacy; then echo "$cur" >"$TZ_MARK"; return 0; fi
   tz_interactive || return 0
+  tz_menu "$cur"
+}
+
+tz_menu() {
+  local cur=${1:-$(tz_current)} c tz i keep=$((${#TZ_CHOICES[@]} + 1))
   [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata >/dev/null   # 装不上时只能保持当前
-  title "系统时区（只问这一次）"
+  title "设置系统时区"
   echo "  日志、定时任务（自动更新、每日摘要、规则库更新）和通知里的时间都按它"
   for i in "${!TZ_CHOICES[@]}"; do ui_item $((i + 1)) "${TZ_CHOICES[i]%%|*}（${TZ_CHOICES[i]#*|}）"; done
   ui_item "$keep" "保持当前（$cur）"
   while :; do
-    ui_prompt c "选择编号或输入时区名，如 Europe/Paris（回车 = 新加坡）" || return 0
-    if [[ -z $c ]]; then tz=$TZ_DEFAULT
+    ui_prompt c "选择编号或输入时区名，如 Europe/Paris（回车 = ${TZ_CHOICES[0]%%|*}）" || return 0
+    if [[ -z $c ]]; then tz=${TZ_CHOICES[0]#*|}
     elif [[ $c == "$keep" ]]; then tz=$cur
     elif [[ $c =~ ^[1-9][0-9]*$ ]] && ((c <= ${#TZ_CHOICES[@]})); then tz=${TZ_CHOICES[c - 1]#*|}
     else tz=$c
@@ -176,6 +179,7 @@ tz_ensure() {
     ok "系统时区保持 $cur"
   elif ! tz_set "$tz"; then
     warn "设置失败，系统时区保持 $cur（以后可用 timedatectl set-timezone 手动改）"
+    return 1
   fi
   echo "$tz" >"$TZ_MARK"
   return 0

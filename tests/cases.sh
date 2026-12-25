@@ -159,7 +159,7 @@ eq "菜单：直达参数不重复" "" "$(printf '%s\n' "${flags[@]}" | sort | u
 # 首页「直达参数」弹窗要和注册表一一对应（--reinstall-cancel 写在 --reinstall 的说明里）
 eq "首页直达参数弹窗与菜单注册表一致" "$(printf '%s\n' "${flags[@]}" | sort | paste -sd' ')" \
   "$(sed -n '/<dl class="params">/,/<\/dl>/p' public/index.html | grep -oE '<(dt|code)>--[a-z0-9-]+' | sed 's/.*>//' | sort -u | paste -sd' ')"
-eq "菜单：编号 1-28 连续" "$(seq 1 28 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
+eq "菜单：编号 1-29 连续" "$(seq 1 29 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
 eq "menu_lookup 编号" "bbr_menu" "$(menu_lookup 16)"
 eq "menu_lookup 参数" "cli_relay" "$(menu_lookup --relay)"
 menu_lookup 99 >/dev/null && F "menu_lookup 未知编号" "应失败" || T "menu_lookup 未知编号"
@@ -193,7 +193,7 @@ for c in 120 80 60 40; do
   cols_n=1; ((c >= 80)) && cols_n=2
   eq "菜单 ${c} 列：没有超宽的行" "" "$over"
   eq "菜单 ${c} 列：分组线右端对齐（${cols_n} 列）" "$cols_n" "$(printf '%s\n' "${ends[@]}" | sort -u | wc -l)"
-  eq "菜单 ${c} 列：28 项都在" "28" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
+  eq "菜单 ${c} 列：29 项都在" "29" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
 done
 
 # ---------- 落地机：sing-box 配置、客户端输出、端口跳跃规则
@@ -849,7 +849,7 @@ else
   S "公钥计数（没有 ssh-keygen）"
 fi
 
-# ---------- 系统时区：首次运行问一次，回车 = 新加坡，答过不再问
+# ---------- 系统时区：首次运行问一次，回车 = 上海，答过不再问
 # STATE_DIR 是 readonly：另起 bash，载入改了路径的副本；读写系统时区、判断终端都换成桩
 sed -e "s|^readonly STATE_DIR=.*|readonly STATE_DIR=$TEST_TMP/tz|" "$1" >"$TEST_TMP/lib-tz.sh"
 # tz_run 当前时区 终端(0/1) 输入 → 「设成的时区（没设为 -）|记下的时区」
@@ -857,7 +857,7 @@ tz_run() {
   V_CORE_NO_MAIN=1 bash -c '. "$1"; CUR=$2 TTY=$3; tz_current() { echo "$CUR"; }; tz_interactive() { ((TTY)); }
     tz_valid() { [[ ($1 == */* || $1 == UTC) && $1 != Bad/* ]]; }
     SET=-; tz_set() { SET=$1; }
-    tz_ensure <<<"$4" >/dev/null 2>&1; echo "$SET|$(cat "$TZ_MARK" 2>/dev/null)"' _ "$TEST_TMP/lib-tz.sh" "$@"
+    "${5:-tz_ensure}" <<<"$4" >/dev/null 2>&1; echo "$SET|$(cat "$TZ_MARK" 2>/dev/null)"' _ "$TEST_TMP/lib-tz.sh" "$@"
 }
 # tz_case 当前时区 跑过旧版(0/1) 终端(0/1) 输入：从空的状态目录开始
 tz_case() {
@@ -865,8 +865,9 @@ tz_case() {
   (($2)) && touch "$TEST_TMP/tz/notify.conf"
   tz_run "$1" "$3" "$4"
 }
-eq "时区：回车 = 新加坡" "Asia/Singapore|Asia/Singapore" "$(tz_case UTC 0 1 "")"
-eq "时区：选编号" "Asia/Shanghai|Asia/Shanghai" "$(tz_case UTC 0 1 2)"
+eq "时区：回车 = 上海" "Asia/Shanghai|Asia/Shanghai" "$(tz_case UTC 0 1 "")"
+eq "时区：选编号" "Asia/Singapore|Asia/Singapore" "$(tz_case UTC 0 1 2)"
+eq "时区：菜单 29 可重新设置" "Asia/Shanghai|Asia/Shanghai" "$(tz_run Asia/Singapore 1 "" "$(menu_lookup 29)")"
 eq "时区：答过以后不再问" "-|Asia/Shanghai" "$(tz_run UTC 1 "")"
 eq "时区：保持当前不改系统" "-|UTC" "$(tz_case UTC 0 1 9)"
 eq "时区：直接输入时区名" "Europe/Paris|Europe/Paris" "$(tz_case UTC 0 1 Europe/Paris)"
@@ -874,8 +875,8 @@ eq "时区：没有的时区重新问" "Asia/Hong_Kong|Asia/Hong_Kong" "$(tz_cas
 eq "时区：编号越界当时区名，重新问" "Asia/Tokyo|Asia/Tokyo" "$(tz_case UTC 0 1 $'10\n4')"
 eq "时区：非交互运行不问也不记" "-|" "$(tz_case UTC 0 0 "")"
 eq "时区：旧版设好新加坡的机器直接记下" "-|Asia/Singapore" "$(tz_case Asia/Singapore 1 1 2)"
-eq "时区：新机器本来就是新加坡也要问" "Asia/Shanghai|Asia/Shanghai" "$(tz_case Asia/Singapore 0 1 2)"
-eq "时区：旧版机器不是新加坡也要问" "Asia/Singapore|Asia/Singapore" "$(tz_case UTC 1 1 "")"
+eq "时区：新机器本来就是新加坡也要问" "Asia/Shanghai|Asia/Shanghai" "$(tz_case Asia/Singapore 0 1 1)"
+eq "时区：旧版机器不是新加坡也要问" "Asia/Shanghai|Asia/Shanghai" "$(tz_case UTC 1 1 "")"
 
 # ---------- 直达参数：--help 不要 root、不动系统；未知参数在检查 root 之前报错
 out=$(bash "$1" --help 2>&1); rc=$?

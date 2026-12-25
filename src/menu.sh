@@ -45,6 +45,7 @@ menu_items() {
 26||shortcut_menu|管理快捷命令 v|
 27|--swap|swap_menu|管理 Swap 虚拟内存|
 28|--journald|jd_menu|设置日志大小上限|
+29||tz_menu|设置系统时区|
 EOF
 }
 
@@ -198,6 +199,7 @@ menu_header() {
   fi
   echo " $(menu_rule "$width")"
 
+  echo " ${C_D}系统时区${C_0} $(tz_current)"
   local a b
   menu_status a b
   if [[ -n $b ]]; then echo " $a"; echo " $b"; else echo " $a"; fi

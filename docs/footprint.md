@@ -8,7 +8,7 @@ vkit 沿用已有的文件名、服务名和配置标记，以兼容旧版部署
 | 写入 | 说明 | 撤销 |
 |---|---|---|
 | `/root/.server-harden/` | 状态、SSH 配置备份、脚本缓存、时区选择（`timezone`） | 删掉目录即可（先撤销下面各功能） |
-| 系统时区（`/etc/localtime`、`/etc/timezone`） | 只在首次运行、你选了别的时区时改 | `timedatectl set-timezone 时区` |
+| 系统时区（`/etc/localtime`、`/etc/timezone`） | 首次运行或在菜单 29 选择不同的时区时更改 | `timedatectl set-timezone 时区` |
 | `/usr/local/bin/v` | 快捷命令（启动器），进菜单时安装；`v` 已被别的程序占用时装成 `/usr/local/bin/vkit` | 菜单 26 移除 |
 | `/usr/local/bin/sb` | 部署 sing-box 节点后安装，等于 `v nat` | 菜单 26 移除 |
 

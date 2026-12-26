@@ -43,6 +43,7 @@ FILES=(
   modules/ipv6.sh
   modules/easytier.sh
   modules/xui.sh
+  modules/raydeck.sh
   modules/landing/base.sh
   modules/landing/install.sh
   modules/landing/config.sh

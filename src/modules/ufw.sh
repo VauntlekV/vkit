@@ -90,7 +90,7 @@ ufw_manage() {
 # x-ui 是面板，只放行它的订阅端口
 readonly UFW_SYNC_SKIP=" rpcbind rpc.statd rpc.mountd dhclient dhcpcd udhcpc systemd systemd-network systemd-resolve
  systemd-timesyn avahi-daemon chronyd ntpd cupsd cups-browsed docker-proxy dockerd containerd exim4 master sendmail
- smbd nmbd dnsmasq named unbound snmpd mysqld mariadbd postgres redis-server mongod memcached x-ui "
+ smbd nmbd dnsmasq named unbound snmpd mysqld mariadbd postgres redis-server mongod memcached x-ui raydeck-control raydeck-controller "
 # 这些网卡上的地址不算对外
 readonly UFW_SYNC_VIRT_IF='^(lo|docker|br-|veth|virbr|tailscale|zt|wg|tun|easytier)'
 
@@ -168,7 +168,7 @@ ufw_sync_plan() {
       gsub(/[ \t\n]+/, " ", skip)
       nk = split(keep, kp, " ")
       for (i = 1; i <= nr; i++) {
-        if (ract[i] != "allow") continue
+        if (ract[i] != "allow" || rcmt[i] == "raydeck-managed") continue
         used = 0
         for (k = 1; k <= nk && !used; k++) used = covers(rports[i], rproto[i], "tcp", kp[k]) || covers(rports[i], rproto[i], "udp", kp[k])
         for (j = 1; j <= nl && !used; j++) used = covers(rports[i], rproto[i], lp[j], lport[j])
@@ -194,6 +194,10 @@ ufw_known_udp() {
 }
 
 ufw_sync() {
+  if rd_agent_installed && rd_unit_exists "$RD_XRAY_UNIT"; then
+    info "本机入站由 Raydeck 管理，已跳过自动同步"
+    return 0
+  fi
   title "按监听端口同步"
   ufw_active || { warn "UFW 未启用"; return 1; }
   [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口，为防锁死不同步"; return 1; }

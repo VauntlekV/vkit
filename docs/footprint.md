@@ -42,6 +42,9 @@ vkit 沿用已有的文件名、服务名和配置标记，以兼容旧版部署
 | 18 EasyTier | `/usr/local/bin/easytier-core`、`easytier-cli`；`/etc/easytier/`；`easytier.service`（Alpine：`/etc/init.d/easytier`） | 菜单 18 →「卸载」 |
 | 19 3x-ui | `/usr/local/x-ui/`、`/etc/x-ui/`、`x-ui.service`；伪装站 / 订阅用的 nginx 配置 `server-harden-xui.conf`、`99-server-harden-xui-stream.conf` 和 `/etc/nginx/server-harden.d/`，停用 nginx 默认站点；Let's Encrypt 证书；访问日志 `/var/log/x-ui/` | 菜单 19 →「卸载」，数据库、证书、伪装站、防火墙端口逐项确认 |
 | 20 sing-box 节点 | `/usr/local/bin/sing-box-landing`；`/etc/landing/`（配置、证书、分流规则集）；`landing.service`（Alpine：`/etc/init.d/landing`）；`/etc/sysctl.d/89-server-harden-landing.conf`；分流规则每日更新 `landing-rules-update.service/.timer`；`/root/.server-harden/landing.conf`、`landing-routes.json` | 菜单 20 →「卸载」 |
+| 30 Raydeck | 官方安装器管理 `raydeck` 用户、`/opt/raydeck/`、`/etc/raydeck/`、`/var/lib/raydeck/`、`raydeck.service` 和更新服务及 socket。vkit 仅缓存校验过的安装器，与官方共用 `/run/raydeck-update.lock`。不自动开放端口，不写反代配置 | 菜单 30 → 9，普通卸载保留配置和数据，输入 `PURGE` 彻底删除账号、数据库、配置和 Agent CA。不会卸载本机 Agent |
+
+Raydeck Agent 和 Xray 服务同时存在时，UFW 跳过自动同步，仍可手工管理规则并设置 SSH 保护。自动同步不放行主控进程，也不会删除带 `raydeck-managed` 注释的规则。
 
 ## 系统
 

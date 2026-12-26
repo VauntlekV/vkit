@@ -46,6 +46,7 @@ menu_items() {
 27|--swap|swap_menu|管理 Swap 虚拟内存|
 28|--journald|jd_menu|设置日志大小上限|
 29||tz_menu|设置系统时区|
+30|--raydeck|raydeck_menu|管理 Raydeck|Raydeck 主控与 Agent
 EOF
 }
 

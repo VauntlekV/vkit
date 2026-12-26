@@ -16,6 +16,7 @@ v 不收集、不上报任何数据：没有统计，没有遥测，作者的服
 | 系统软件源（apt / apk） | 安装依赖、自动更新 | 安装 fail2ban、ufw、nginx、jq 等 |
 | `github.com`、`api.github.com` | 2 添加公钥、24 重装 | 「从 GitHub 导入」时读 `github.com/用户名.keys` |
 | `api.github.com`、`github.com` | 18 EasyTier、19 3x-ui、20 sing-box | 查最新版本、下载安装包（按 GitHub 给的 SHA256 校验） |
+| `github.com/VauntlekV/raydeck/releases` 及其 HTTPS 下载重定向 | 30 Raydeck | 安装时将 `latest` 解析为固定版本。管理时优先复用本机同版本安装器，缺失或不匹配时下载对应版本并按 `SHA256SUMS` 校验，保留数据后彻底清理时取最新版。主控程序由官方安装器下载校验。菜单和安全状态仅在本机检查 |
 | `github.com`（Loyalsoldier、runetfreedom 的规则库） | 19 3x-ui 拦截规则 | 3x-ui 每天自动更新 geoip / geosite |
 | `raw.githubusercontent.com`（SagerNet sing-geosite / sing-geoip） | 20 分流 | 下载规则集，每天 04:00 更新 |
 | `deb.xanmod.org`、`dl.xanmod.org` | 16 BBRv3 | XanMod 内核软件源和签名公钥（软件源走 HTTP，由 APT 签名保护） |

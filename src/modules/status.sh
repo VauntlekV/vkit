@@ -55,6 +55,7 @@ security_status() {
   if ((IS_ALPINE)) && grep -q '# server-harden:' "$CRONTAB" 2>/dev/null && ! pidof crond &>/dev/null; then
     warn "  crond 未运行，定时任务不会执行"
   fi
+  rd_local_status
   if et_installed; then
     et_load
     et_active && ok "  EasyTier 运行中" || warn "  EasyTier 已安装但未运行"

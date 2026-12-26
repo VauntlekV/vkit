@@ -11,7 +11,7 @@ if [[ -z ${TEST_TMP:-} || $LD_DIR != "$TEST_TMP"/* || $STATE_DIR != "$TEST_TMP"/
   printf 'FAIL\t测试路径没有改写到临时目录（LD_DIR=%s STATE_DIR=%s），已中止\t\n' "$LD_DIR" "$STATE_DIR"
   exit 1
 fi
-for path in "$RD_APP" "$RD_DATA" "$RD_ENV" "$RD_MARKER" "$RD_BIN" "$RD_INSTALLER" "$RD_LOCK" "$BBR_FILE" "$BBR_CT_MOD" "$CWND_SCRIPT" "$CWND_UNIT_FILE" "$CWND_LOCALD" "$CWND_NETWORKD_DIR"; do
+for path in "$RD_APP" "$RD_MARKER" "$RD_BIN" "$RD_INSTALLER" "$BBR_FILE" "$BBR_CT_MOD" "$CWND_SCRIPT" "$CWND_UNIT_FILE" "$CWND_LOCALD" "$CWND_NETWORKD_DIR"; do
   if [[ $path != "$TEST_TMP"/* ]]; then
     printf 'FAIL\t测试路径没有改写到临时目录（%s），已中止\t\n' "$path"
     exit 1
@@ -144,7 +144,7 @@ eq "ufw_sync_plan：没有规则时只放行" "add	22/tcp	sshd" \
 eq "ufw_sync_plan：没有监听时不删 80 / 443 / SSH" "del	allow 8443/tcp	" \
   "$(ufw_sync_plan "$TEST_TMP/empty" <(printf 'allow\t80\ttcp\tallow 80/tcp\t\nallow\t443\tany\tallow 443\t\nallow\t22\ttcp\tallow 22/tcp\t\nallow\t8443\ttcp\tallow 8443/tcp\t\n') "80 443 22" "" 32768 60999 "")"
 
-# ---------- Raydeck：服务、下载、锁和安装器全部隔离
+# ---------- Raydeck：服务、下载和安装器全部隔离
 (
   export RD_TEST=$TEST_TMP/rd RAYDECK_VERSION=bad RAYDECK_ADMIN_PORT=9999
   umask 022
@@ -161,8 +161,6 @@ eq "ufw_sync_plan：没有监听时不删 80 / 443 / SSH" "del	allow 8443/tcp	" 
       *) echo "$*" >>services; [[ ! -f broken ]] ;;
     esac
   }
-  flock() { [[ $* == '-n 9' && ! -f busy ]]; }
-  journalctl() { printf '%s\n' normal /sub/secret /mihomo/secret /lookup/secret TOKEN=secret Authorization:secret Invite=secret; }
   pkg_install() { return 1; }
   curl() {
     [[ $* == "-qfsSL --proto =https --proto-redir =https "* ]] || return 1
@@ -178,150 +176,68 @@ eq "ufw_sync_plan：没有监听时不删 80 / 443 / SSH" "del	allow 8443/tcp	" 
   cat >release <<'MOCK'
 #!/bin/sh
 # RAYDECK_INSTALLER_VERSION=v1.2.3
-# --json --unlock-public-origin show-setup-token reset-setup-token
-# install|--quiet|--non-interactive
-# service_state uses "systemctl", "--quiet"
 cd "$RD_TEST" || exit 1
 if env | grep -q '^RAYDECK_'; then echo leak >>leaks; exit 1; fi
-if [ "$1" = status ]; then
-  if [ "$#" = 1 ]; then printf 'ADMIN_LISTEN 127.0.0.1:3333\nPUBLIC_LISTEN 127.0.0.1:4444\nAGENT_MODE disabled\n'; else cat status; fi
-  exit 0
-fi
-printf '<%s>' "$@" >args
+[ "$1" = "menu" ] || exit 1
+echo "$0" >executed
+echo "$@" >args
 MOCK
-  printf '%s\n' '{"adminListen":"127.0.0.1:22222","publicListen":"127.0.0.1:22223","agentMode":"direct","agentListen":":18444","publicOriginLocked":true,"setupState":"unknown","token":"secret","extra":"/sub/secret"}' >status
+  checksum() { sha256sum release | sed 's/  release$/  install-controller.sh/' >sums; }
   latest=v1.2.3
   eq "Raydeck 支持 Linux amd64 / arm64" '0 0' "$(rd_supported; echo -n "$? "; arch=aarch64; rd_supported; echo "$?")"
   eq "Raydeck 拒绝 Alpine、非 systemd、其他架构" '1 1 1' "$(
     IS_ALPINE=1 rd_supported 2>/dev/null; echo -n "$? "
     touch openrc; rd_supported 2>/dev/null; echo -n "$? "; rm openrc
     arch=i686 rd_supported 2>/dev/null; echo "$?")"
-  eq "Raydeck 未安装 Agent 提示" ' [*] 请在面板生成一次性安装命令，在目标机执行' "$(rd_agent_menu)"
-  eq "Raydeck 非法版本不下载" '' "$(rd_installer ../bad true 2>/dev/null; test ! -e network || echo fail)"
-  latest=latest rd_installer latest true 2>/dev/null && F "Raydeck 拒绝非法 latest" '' || T "Raydeck 拒绝非法 latest"
-  sha256sum <release | awk '{print $1 "  install-controller.sh"}' >good
+  latest=latest raydeck_menu 2>/dev/null && F "Raydeck 拒绝非法 latest" '' || T "Raydeck 拒绝非法 latest"
   for kind in 缺失 重复 错误; do
+    checksum
     case $kind in
-      缺失) sed 's/\.sh/.sh.bak/' good >sums ;;
-      重复) cat good good >sums ;;
+      缺失) : >sums ;;
+      重复) echo "$(<sums)" >>sums ;;
       错误) printf '%064d  install-controller.sh\n' 0 >sums ;;
     esac
-    rd_installer v1.2.3 true 2>/dev/null && F "Raydeck 拒绝${kind}摘要" '' || T "Raydeck 拒绝${kind}摘要"
+    raydeck_menu 2>/dev/null && F "Raydeck 拒绝${kind}摘要" '' || T "Raydeck 拒绝${kind}摘要"
   done
-  cp good sums
+  sed -i 's/v1.2.3/v1.2.2/' release
+  checksum
+  raydeck_menu 2>/dev/null && F "Raydeck 拒绝错误版本头" '' || T "Raydeck 拒绝错误版本头"
+  sed -i 's/v1.2.2/v1.2.3/' release
+  checksum
   : >network
-  rd_install <<<$'\n\n65535\nhttps://sub.test\nhttps://node.test\n\nhttps://mon.test\ny' >result
+  raydeck_menu
   eq "Raydeck 固定标签下载" "$RD_RELEASES/latest/download/release.json
 $RD_RELEASES/download/v1.2.3/install-controller.sh
 $RD_RELEASES/download/v1.2.3/SHA256SUMS" "$(<network)"
-  eq "Raydeck 安装参数与环境隔离" '<install><--non-interactive><--quiet><--version><v1.2.3><--admin-port><random><--public-port><65535><--public-origin><https://sub.test><--agent-origin><https://node.test><--agent-port><18444><--monitor-origin><https://mon.test>' "$(<args)"
-  eq "Raydeck 隧道使用 SSH 端口和占位符" ' [*] ssh -N -L 127.0.0.1:22222:127.0.0.1:22222 -p 2222 root@VPS' "$(grep 'ssh -N' result)"
-  mkdir -p "$RD_DATA/local"
-  eq "Raydeck 保留数据" '已卸载，数据保留' "$(raydeck_menu <<<0 | grep -o '已卸载，数据保留')"
-  rd_install <<<$'\n\n\n\n\n\ny' >/dev/null
-  eq "Raydeck 保留数据重装不覆盖旧端口" '<install><--non-interactive><--quiet><--version><v1.2.3>' "$(<args)"
+  eq "Raydeck 进入原生菜单并返回" '1 menu bad' "$MENU_SUBLOOP $(<args) $RAYDECK_VERSION"
+  eq "Raydeck 清理临时目录" '' "$(test ! -d "$(dirname "$(<executed)")" || echo fail)"
   touch "$RD_BIN"
   echo 'linux v1.2.3-rc1' >"$RD_MARKER"
   rd_version && F "Raydeck 非法标记" '' || T "Raydeck 非法标记"
   echo 'linux v1.2.3 hash' >"$RD_MARKER"
   eq "Raydeck 版本字段" v1.2.3 "$(rd_version)"
-  ln -s "$RD_TEST/release" "$RD_INSTALLER"
-  rd_cached v1.2.3 && F "Raydeck 拒绝软链接" '' || T "Raydeck 拒绝软链接"
-  unlink "$RD_INSTALLER"
-  cp release "$RD_INSTALLER"; chmod 666 "$RD_INSTALLER"
-  rd_cached v1.2.3 && F "Raydeck 拒绝可写脚本" '' || T "Raydeck 拒绝可写脚本"
-  chmod 755 "$RD_INSTALLER"; sed -i 's/v1.2.3/v1.2.2/' "$RD_INSTALLER"
-  : >network
-  raydeck_menu <<<0 >/dev/null
-  eq "Raydeck 版本错配菜单仍离线" '' "$(<network)"
-  touch busy
-  rd_installer '' true 2>/dev/null && F "Raydeck 刷新锁冲突" '' || T "Raydeck 刷新锁冲突"
-  rm busy
-  : >network
-  rd_installer '' rd_info >result
-  eq "Raydeck 版本错配刷新缓存" '2 755' "$(wc -l <network) $(stat -c %a "$RD_INSTALLER")"
-  : >network
-  rd_installer '' rd_info >result
-  eq "Raydeck 离线复用且状态不泄密" '' "$(<network)$(grep secret result)"
-  rd_install <<<$'v1.0.0\ny' >/dev/null 2>&1 && F "Raydeck 禁止降级" '' || T "Raydeck 禁止降级"
-  rd_install <<<$'\ny' >/dev/null
-  eq "Raydeck 重装沿用版本" '<install><--non-interactive><--quiet><--version><v1.2.3>' "$(<args)"
-  for p in invalid 0 65536; do
-    rd_installer '' rd_ports <<<$'1\n'"$p" >/dev/null 2>&1 && F "Raydeck 拒绝端口 $p" '' || T "Raydeck 拒绝端口 $p"
+  for kind in 软链接 可写脚本 可写目录 版本错配 旧版; do
+    cp release "$RD_INSTALLER"
+    case $kind in
+      软链接) unlink "$RD_INSTALLER"; ln -s "$RD_TEST/release" "$RD_INSTALLER" ;;
+      可写脚本) chmod 666 "$RD_INSTALLER" ;;
+      可写目录) chmod 777 "$RD_APP" ;;
+      版本错配) sed -i 's/v1.2.3/v1.2.2/' "$RD_INSTALLER" ;;
+      旧版) sed -i '/"menu"/d' "$RD_INSTALLER" ;;
+    esac
+    : >network
+    : >executed
+    raydeck_menu
+    eq "Raydeck ${kind}回退远程" 3 "$(wc -l <network)"
+    [[ -s executed && $(<executed) != "$RD_INSTALLER" ]] || F "Raydeck 误用本机脚本" "$kind"
+    chmod 755 "$RD_APP"
+    unlink "$RD_INSTALLER"
   done
-  touch stopped
-  rd_installer '' rd_ports <<<$'3\n1' >result
-  eq "Raydeck 直连变更提示" '3' "$(grep -Ec '断连|保存后将启动|请同步节点连接地址和防火墙规则' result)"
-  eq "Raydeck 仅修改 Agent" '<configure><--non-interactive><--quiet><--agent-port><1>' "$(<args)"
-  rm stopped
-  sed -i 's/"direct"/"websocket"/' status
-  rd_installer '' rd_ports <<<$'3\n18445' >result
-  eq "Raydeck WebSocket 内部端口不影响公网" ' [*] 公网入口保持不变' "$(grep -E '公网入口|反代上游|防火墙规则' result)"
-  rd_installer '' rd_ports <<<$'4\ny' >/dev/null
-  eq "Raydeck 一次随机双端口" '<configure><--non-interactive><--quiet><--admin-port><random><--public-port><random>' "$(<args)"
-  rd_installer '' rd_origins <<<2 >/dev/null
-  eq "Raydeck 解锁" '<configure><--non-interactive><--quiet><--unlock-public-origin>' "$(<args)"
-  rd_installer '' rd_origins <<<$'3\n-' >/dev/null
-  eq "Raydeck 禁用 Agent 传空字符串" '<configure><--non-interactive><--quiet><--agent-origin><>' "$(<args)"
-  rd_installer '' rd_proxy <<<2 >/dev/null
-  eq "Raydeck 只打印 Nginx" '<--print-nginx>' "$(<args)"
-  sed -i 's/"publicOriginLocked":true/"publicOriginLocked":false/' status
-  rd_installer '' rd_origins <<<$'1\n-' >/dev/null
-  eq "Raydeck 清空订阅源" '<configure><--non-interactive><--quiet><--public-origin><>' "$(<args)"
-  rd_installer '' rd_origins <<<$'4\n-' >/dev/null
-  eq "Raydeck 清空探针地址" '<configure><--non-interactive><--quiet><--monitor-origin><>' "$(<args)"
-  : >args
-  rd_installer '' rd_setup </dev/null >/dev/null 2>&1 && F "Raydeck 非终端拒绝" '' || T "Raydeck 非终端拒绝"
-  # 用伪终端验证确认流程，假安装器只记录子命令，不生成令牌。
-  export RD_LIB=$1
-  tty_setup() {
-    script -qec 'bash -c "V_CORE_NO_MAIN=1; source \"\$RD_LIB\"; installer=\$RD_INSTALLER; rd_setup"' /dev/null <<<"$1" >/dev/null
-  }
-  tty_setup 1
-  eq "Raydeck unknown 不查看" '' "$(<args)"
-  sed -i 's/unknown/pending/' status
-  eq "Raydeck 待绑定提示令牌入口" ' [*] 首次绑定 待绑定，可从菜单 5 查看令牌' "$(rd_installer '' rd_info | grep 首次绑定)"
-  tty_setup 1
-  eq "Raydeck 终端查看" '<show-setup-token>' "$(<args)"
-  tty_setup $'2\n'
-  eq "Raydeck 默认取消重签" '<show-setup-token>' "$(<args)"
-  tty_setup $'2\ny'
-  eq "Raydeck 确认重签" '<reset-setup-token>' "$(<args)"
-  sed '/^# --json/d; /^# install|/d' release >"$RD_INSTALLER"
-  eq "Raydeck 旧版文本状态" '管理监听 127.0.0.1:3333' "$(rd_installer '' rd_info | grep -o '管理监听 .*')"
-  rd_installer '' rd_ports <<<$'2\n' >/dev/null
-  eq "Raydeck 旧版省略 quiet" '<configure><--non-interactive><--public-port><random>' "$(<args)"
-  eq "Raydeck 旧版拒绝解锁" '当前版本不支持' "$(rd_installer '' rd_origins <<<2 2>&1 | grep -o 当前版本不支持)"
   cp release "$RD_INSTALLER"
-  : >services
-  touch busy
-  rd_service <<<2 >/dev/null 2>&1
-  eq "Raydeck 锁冲突不操作服务" '' "$(<services)"
-  rm busy; touch broken
-  if rd_service <<<3 >result 2>&1 || grep -q '✓' result; then F "Raydeck 失败不报成功" ''; else T "Raydeck 失败不报成功"; fi
-  rm broken
-  eq "Raydeck 日志脱敏" normal "$(rd_service <<<4 | grep -E 'normal|secret')"
+  : >network
+  raydeck_menu
+  eq "Raydeck 本机管理不联网" "$RD_INSTALLER menu" "$(<executed) $(<args)$(<network)"
   touch "$RD_AGENT_UNIT" "$RD_XRAY_UNIT"
-  : >services
-  rm -f "$RD_LOCK"
-  touch busy
-  rd_agent_menu <<<2 >result
-  eq "Raydeck 主控更新时仍仅重启 Agent" "restart $RD_AGENT_UNIT" "$(<services)"
-  eq "Raydeck Agent 重启成功" " [✓] $RD_AGENT_UNIT active" "$(grep '✓' result)"
-  [[ ! -e $RD_LOCK ]] && T "Raydeck Agent 不创建主控锁" || F "Raydeck Agent 不创建主控锁" ''
-  rm busy; touch broken
-  if rd_agent_menu <<<2 >result 2>&1 || grep -q '✓' result || ! grep -q 服务操作失败 result; then
-    F "Raydeck Agent 重启失败如实报错" "$(<result)"
-  else T "Raydeck Agent 重启失败如实报错"; fi
-  rm broken
-  : >args
-  rd_uninstall <<<$'1\n' >/dev/null
-  rd_uninstall <<<$'2\nPURGE ' >/dev/null
-  eq "Raydeck 默认取消卸载且精确确认" '' "$(<args)"
-  rd_uninstall <<<$'1\ny' >/dev/null
-  eq "Raydeck 普通卸载" '<uninstall>' "$(<args)"
-  rd_uninstall <<<$'2\nPURGE' >/dev/null
-  eq "Raydeck 彻底清理" '<uninstall><--purge>' "$(<args)"
   eq "Raydeck 无环境串扰" '' "$(test ! -e leaks || echo leak)"
   ufw_active() { return 1; }
   eq "Raydeck 托管节点跳过 UFW 同步" ' [*] 本机入站由 Raydeck 管理，已跳过自动同步' "$(ufw_sync)"

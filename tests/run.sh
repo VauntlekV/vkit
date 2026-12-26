@@ -74,9 +74,6 @@ echo "函数用例"
 # （值用 printf %q 转义，仓库路径带空格也没问题；改写是否生效由 tests/cases.sh 开头再检查一遍）
 sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$(printf %q "$TMP/state")#" \
     -e "s#^readonly RD_APP=.*#readonly RD_APP=$(printf %q "$TMP/rd-app")#" \
-    -e "s#^readonly RD_DATA=.*#readonly RD_DATA=$(printf %q "$TMP/rd-data")#" \
-    -e "s#^readonly RD_ENV=.*#readonly RD_ENV=$(printf %q "$TMP/rd-env")#" \
-    -e "s#^readonly RD_LOCK=.*#readonly RD_LOCK=$(printf %q "$TMP/rd-lock")#" \
     -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$(printf %q "$TMP/landing")#" \
     -e "s#^readonly BBR_FILE=.*#readonly BBR_FILE=$(printf %q "$TMP/bbr.conf")#" \
     -e "s#^readonly BBR_CT_MOD=.*#readonly BBR_CT_MOD=$(printf %q "$TMP/modules-load.d/91-server-harden-conntrack.conf")#" \

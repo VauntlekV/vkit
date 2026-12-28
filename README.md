@@ -17,7 +17,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 ### 签名校验
 
 线上的 `v-core.sh` 和启动器都带签名（`.sig`）。快捷命令 `v` 每次更新都用内置的发布公钥验签，签名不对就丢弃、改用本地缓存；比本机已有版本还旧的也不用，防止被换回有漏洞的旧版。脚本安装启动器前也会验签。
-每个版本对应一个 git tag 和 [Release](https://github.com/VauntlekV/vkit/releases)（附签过名的文件），改动见 [CHANGELOG.md](CHANGELOG.md)。
+每个版本对应一个 git tag 和 [Release](https://github.com/vauntlek/vkit/releases)（附签过名的文件），改动见 [CHANGELOG.md](CHANGELOG.md)。
 
 首次安装前想自己验证（需要 OpenSSH 8.1+）：
 
@@ -49,7 +49,7 @@ vkit 只在你选了某个功能时才改系统，不收集、不上报任何数
 - **Reality 目标网站** — 测试全球 HostHatch、Vultr 机房测速站，预设排除 CDN，VPS 在美西 / 日本 / 香港 / 新加坡时再加上就近库（当地大学、本地企业官网，不走 CDN），自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用，菜单 19 / 20 里可单独测试（[详细说明](docs/reality-targets.md)）
 - **3x-ui** — Reality 四种部署：自己的域名做伪装站 + 订阅；只借别人的网站、给分享链接；借别人的网站当节点 + 自己的域名发订阅；443 按 SNI 分流（自己的伪装站和借来的网站都在 443，只开 80 / 443）；拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿），规则库每天自动更新（Geodata Auto-Update）；超额断连看门狗（`ss -K` 截断禁用账号残留长连接）
 - **EasyTier** — 私有组网 / 中继
-- **[Raydeck](https://github.com/VauntlekV/raydeck)** — 菜单 30 或 `v --raydeck`，在 systemd Linux amd64 / arm64 上安装、重装或卸载主控，修改端口和接入地址，查看 SSH 隧道和反代模板。首次绑定令牌只在交互终端查看或重签。本机 Agent 支持查看状态、日志和重启，安装命令由面板生成。
+- **[Raydeck](https://github.com/vauntlek/raydeck)** — 菜单 30 或 `v --raydeck`，在 systemd Linux amd64 / arm64 上安装、重装或卸载主控，修改端口和接入地址，查看 SSH 隧道和反代模板。首次绑定令牌只在交互终端查看或重签。本机 Agent 支持查看状态、日志和重启，安装命令由面板生成。
 - **其它** — Swap、日志大小上限、IPv6 管理、重装 Debian 13
 
 ## 用法

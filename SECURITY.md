@@ -4,7 +4,7 @@ vkit 以 root 运行，会改 SSH、防火墙和系统服务，安全问题请�
 
 ## 怎么报告
 
-用 GitHub 的私密漏洞报告：[Security → Report a vulnerability](https://github.com/VauntlekV/vkit/security/advisories/new)。
+用 GitHub 的私密漏洞报告：[Security → Report a vulnerability](https://github.com/vauntlek/vkit/security/advisories/new)。
 只有维护者能看到，之后的沟通和修复也在那里进行。
 
 请尽量写清：

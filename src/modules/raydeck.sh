@@ -7,7 +7,7 @@ readonly RD_UNIT=raydeck.service
 readonly RD_UPDATE_SOCKET=raydeck-update.socket
 readonly RD_AGENT_UNIT=raydeck-agent.service
 readonly RD_XRAY_UNIT=raydeck-xray.service
-readonly RD_RELEASES=https://github.com/VauntlekV/raydeck/releases
+readonly RD_RELEASES=https://github.com/vauntlek/raydeck/releases
 
 rd_supported() {
   if ((IS_ALPINE)) || [[ $(uname -s) != Linux || ! $(uname -m) =~ ^(x86_64|aarch64)$ ]] || ! has_systemd; then

@@ -30,7 +30,7 @@ ask_hhmm() {
   read -rp "$1 [$2]: " v
   v=${v:-$2}
   [[ $v =~ ^[0-9]:[0-5][0-9]$ ]] && v="0$v"
-  [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 17:00"; return 1; }
+  [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 03:33"; return 1; }
   REPLY_HHMM=$v
 }
 
@@ -39,7 +39,7 @@ setup_auto_updates() {
   pkg_install unattended-upgrades || return 1
   local at h m rb
   at=$(uu_current_at)
-  ask_hhmm "每天几点安装安全更新（HH:MM，$(tz_current)）" "${at:-17:00}" || return 1
+  ask_hhmm "每天几点安装安全更新（HH:MM，$(tz_current)）" "${at:-03:33}" || return 1
   at=$REPLY_HHMM
   h=$((10#${at%%:*})) m=${at#*:}
   rb=$(uu_reboot_at)

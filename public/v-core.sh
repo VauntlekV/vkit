@@ -38,7 +38,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.20.2"
+readonly SCRIPT_VERSION="1.20.3"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -7774,7 +7774,7 @@ readonly RD_UNIT=raydeck.service
 readonly RD_UPDATE_SOCKET=raydeck-update.socket
 readonly RD_AGENT_UNIT=raydeck-agent.service
 readonly RD_XRAY_UNIT=raydeck-xray.service
-readonly RD_RELEASES=https://github.com/VauntlekV/raydeck/releases
+readonly RD_RELEASES=https://github.com/vauntlek/raydeck/releases
 
 rd_supported() {
   if ((IS_ALPINE)) || [[ $(uname -s) != Linux || ! $(uname -m) =~ ^(x86_64|aarch64)$ ]] || ! has_systemd; then

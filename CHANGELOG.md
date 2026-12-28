@@ -3,6 +3,10 @@
 每个版本由 `./release.sh` 发布：线上的 `v-core.sh`、`v.sh` 都带签名（`.sig`），对应 git tag。
 条目取自上次发布以来改到脚本的提交。
 
+## v1.20.3（2026-12-28）
+
+- chore: update GitHub username from VauntlekV to vauntlek
+
 ## v1.20.2（2026-12-28）
 
 - 自动安全更新默认安装时间改为每天 03:33
